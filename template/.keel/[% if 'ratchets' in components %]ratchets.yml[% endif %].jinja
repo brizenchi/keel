@@ -1,0 +1,124 @@
+# Mechanical per-rule checks enforced with a monotonic ratchet baseline.
+# Run locally:
+#   keel ratchet check    fail on any new violation not in .keel/ratchet-baseline.txt
+#   keel ratchet init     snapshot existing debt in a legacy repository
+#   keel ratchet prune    remove fixed entries (technical debt only goes down)
+# Suppress a justified single line with:  # keel:allow <rule-id>  or  // keel:allow <rule-id>
+version: 1
+
+exclude:
+  - ".git/**"
+  - ".keel/**"
+  - "vendor/**"
+  - "node_modules/**"
+  - "dist/**"
+  - "build/**"
+  - ".venv/**"
+  - "**/*.min.js"
+
+rules:
+[%- if backend %]
+  - id: sql-string-concat
+    enabled: true
+    kind: regex
+    severity: error
+    description: "Build SQL with parameterized queries instead of string interpolation or concatenation."
+    include:
+      - "**/*.go"
+      - "**/*.py"
+      - "**/*.ts"
+      - "**/*.tsx"
+      - "**/*.js"
+      - "**/*.jsx"
+    exclude:
+      - "**/*_test.go"
+      - "**/tests/**"
+      - "**/test_*.py"
+      - "**/*_test.py"
+      - "**/*.test.*"
+      - "**/*.spec.*"
+    pattern: '(?i)(fmt\.Sprintf\s*\([^)]*\b(SELECT|INSERT|UPDATE|DELETE)\b|\bf["\x27][^"\x27]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"\x27]*\{|`[^`]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^`]*\$\{|["\x27]\s*(SELECT|INSERT|UPDATE|DELETE)\b[^"\x27]*["\x27]\s*\+)'
+
+  - id: sql-migration-immutable
+    enabled: true
+    kind: git-diff-immutable
+    severity: error
+    description: "Never modify or delete committed SQL migration files; add a new migration instead."
+    include:
+      - "migrations/**/*.sql"
+      - "**/migrations/**/*.sql"
+      - "db/migrate/**/*.sql"
+      - "**/db/migrate/**/*.sql"
+[%- endif %]
+[%- set check_go = ('go' in languages) or (not languages) -%]
+[%- set check_node = ('node' in languages) or (not languages) -%]
+[%- set check_python = ('python' in languages) or (not languages) -%]
+[%- if check_go %]
+  - id: logging-contract-go
+    enabled: true
+    kind: regex
+    severity: error
+    description: "Use structured logging (slog) instead of fmt.Print* in production Go code."
+    include:
+      - "**/*.go"
+    exclude:
+      - "**/*_test.go"
+      - "cmd/**"
+      - "**/cmd/**"
+      - "scripts/**"
+    pattern: '\bfmt\.Print(?:f|ln)?\s*\('
+[%- endif %]
+[%- if check_node %]
+  - id: logging-contract-node
+    enabled: true
+    kind: regex
+    severity: error
+    description: "Use the structured logger instead of console.log in production JS/TS code."
+    include:
+      - "**/*.ts"
+      - "**/*.tsx"
+      - "**/*.js"
+      - "**/*.jsx"
+    exclude:
+      - "**/*.test.*"
+      - "**/*.spec.*"
+      - "**/tests/**"
+      - "scripts/**"
+    pattern: '\bconsole\.log\s*\('
+[%- endif %]
+[%- if check_python %]
+  - id: logging-contract-python
+    enabled: true
+    kind: regex
+    severity: error
+    description: "Use the structured logger instead of bare print() in production Python code."
+    include:
+      - "**/*.py"
+    exclude:
+      - "**/tests/**"
+      - "tests/**"
+      - "**/test_*.py"
+      - "**/*_test.py"
+      - "scripts/**"
+    pattern: '^\s*print\s*\('
+[%- endif %]
+  - id: flaky-tests-sleep
+    enabled: true
+    kind: regex
+    severity: error
+    description: "Avoid bare sleep/setTimeout polling in tests; wait on explicit conditions or inject a clock."
+    include:
+      - "**/*_test.go"
+      - "tests/**/*.py"
+      - "**/tests/**/*.py"
+      - "**/test_*.py"
+      - "**/*_test.py"
+      - "**/*.test.ts"
+      - "**/*.test.tsx"
+      - "**/*.test.js"
+      - "**/*.spec.ts"
+      - "**/*.spec.tsx"
+      - "**/*.spec.js"
+    pattern: '(\btime\.Sleep\s*\(|\btime\.sleep\s*\(|\bsetTimeout\s*\()'
+
+# Append project-specific rules below; they survive `keel update`.

@@ -12,21 +12,24 @@ English · [简体中文](README.zh-CN.md)
 
 </div>
 
-keel gives a repository the boring-but-essential parts of a well-run codebase:
-written standards, CI quality gates, secret scanning, Conventional Commits,
-GitHub branch rules, Dependabot, and rules for AI coding assistants. You pick
-the pieces you want; every generated file stays a plain, editable file in your
-repository.
+keel gives a repository the boring-but-essential parts of a well-run codebase —
+using only the `keel` CLI, Git, native GitHub features (Issues, PRs, Actions,
+Rulesets, Releases, Secrets), and standard webhooks (Feishu, Slack, HTTP), with
+**zero extra third-party SaaS platforms**. You pick the components you want;
+every generated file stays a plain, editable file in your repository.
 
 ```console
 $ keel init
 ? Components to install
-  ◉ docs            standards documents (docs/standards/)
-  ◉ ci              language checks in CI (.github/workflows/keel.yml)
+  ◉ docs            standards documents (docs/standards/, docs/ARCHITECTURE_MAP.md)
+  ◉ ci              language checks + CI meta-guards (.github/workflows/keel.yml)
   ◉ commit-lint     PR titles must follow Conventional Commits (CI)
+  ◉ pr-contract     PR body structure & optional linked-issue check (CI)
   ◉ secrets         secret scanning: gitleaks config + CI job
+  ◉ ratchets        mechanical per-rule checks with monotonic baseline (CI + CLI)
   ◉ hooks           local git hooks: secret scan + formatters (lefthook.yml)
-  ◯ ai              AI assistant rules: AGENTS.md, CLAUDE.md, Claude Code hooks
+  ◯ release         controlled release workflow with post-deploy verify & rollback
+  ◯ probes          scheduled synthetic probes & vendor checks (GitHub Actions)
   …
 ? Backend / web service rules: API design, databases, incident response (Y/n)
 ? Languages used in this repository  ◉ Go  ◉ Node / TypeScript  ◯ Python
@@ -34,21 +37,26 @@ $ keel init
 
 ## Why keel
 
-- **Choose, don't inherit.** Thirteen independent components. Untick one and
-  its files are never written; disable it later and they are removed.
+- **Choose, don't inherit.** Nineteen independent components (`release` and
+  `probes` are opt-in). Untick one and its files are never written; disable it
+  later and they are removed.
 - **Yours to edit.** Generated files are ordinary files. `keel update` performs
   a three-way merge, so local edits survive upgrades and real conflicts are
-  shown like a Git merge. Files such as `PROJECT.md` and `CODEOWNERS` are never
-  touched after the first install.
+  shown like a Git merge. Project-owned files (`PROJECT.md`, `ARCHITECTURE_MAP.md`,
+  `CODEOWNERS`, `.keel/ratchet-baseline.txt`, `ops/probes.yml`, `<dir>/AGENTS.md`)
+  are never overwritten.
 - **CI is the gate, not your laptop.** Checks run in GitHub Actions through
-  versioned [reusable workflows](docs/workflows.md). Local hooks only do what
-  must happen before code leaves your machine: secret scanning and formatting.
-- **Git-native.** `keel github` applies a branch ruleset (required checks,
-  squash-only merges, linear history), secret scanning with push protection,
-  Dependabot alerts and private vulnerability reporting — idempotently.
-- **Deterministic.** Installation is template rendering with
-  [Copier](https://copier.readthedocs.io/). No AI is involved; the same answers
-  produce the same files.
+  versioned [reusable workflows](docs/workflows.md). A single `verify` aggregate
+  gate locks one check in your GitHub ruleset, draft PRs skip expensive jobs,
+  and CI meta-guards prevent runaway 360-minute jobs.
+- **Mechanical ratchets, not giant prompts.** Per-rule checks catch SQL string
+  interpolation, edited historical migrations, bare stdout prints, and flaky
+  test sleeps against a monotonic baseline (`keel ratchet init | check | prune`)
+  so legacy repos adopt immediately and debt only goes down.
+- **Git & GitHub native operations.** Controlled `workflow_dispatch` releases
+  with post-deploy verification and automatic rollback (`keel enable release`),
+  plus scheduled synthetic endpoint & vendor probes with Feishu/Slack/webhook
+  routing (`keel enable probes`) — no external SaaS required.
 - **Go, Node / TypeScript, Python**, including monorepos with several modules.
 
 ## Install
@@ -69,6 +77,7 @@ cd your-repo            # a Git repository with a clean working tree
 keel init               # choose components and answer a few questions
 git diff                # review what was generated
 keel hooks              # install local git hooks (needs lefthook, gitleaks)
+keel ratchet init       # (legacy repos) baseline existing debt so only new violations fail
 keel github --dry-run   # preview GitHub settings, then run without --dry-run
 git add -A && git commit -m "chore: install keel"
 ```
@@ -88,29 +97,37 @@ keel init --defaults -- \
 | --- | --- |
 | See what is installed, outdated or missing | `keel status` |
 | Check local tooling | `keel doctor` |
-| Turn components on or off | `keel enable ai` · `keel disable dependabot` |
-| Change an answer | `keel set default_branch=develop` |
-| Add a module to check | `keel add go_modules dir=services/api` |
+| Turn components on or off | `keel enable release probes` · `keel disable dependabot` |
+| Change an answer | `keel set require_linked_issue=true alert_provider=slack` |
+| Add a module to check in CI | `keel add go_modules dir=services/api` |
+| Scaffold a module-level `AGENTS.md` | `keel module add services/api --owner @team --summary "HTTP API"` |
+| List module guides | `keel module list` |
+| Run / tighten mechanical ratchets | `keel ratchet check` · `keel ratchet prune` |
+| Validate `ops/probes.yml` & preview alerts | `keel probe run --dry-run` |
 | Re-answer everything interactively | `keel config` |
 | Upgrade to the latest release | `keel update` |
 | Validate a commit message | `keel lint-commit -m "feat(api): add search"` |
 
-Every command that changes files requires a clean working tree and ends by
-listing the changed files, so each change is one reviewable diff.
+Every command that changes template-managed files requires a clean working tree
+and ends by listing the changed files, so each change is one reviewable diff.
 
 ## What you get
 
 | Component | Files | Enforced by |
 | --- | --- | --- |
-| `docs` | `docs/standards/` — Git workflow, code review, code style and error handling, Go / Node / Python, security, testing, CI, onboarding, and a project-owned `PROJECT.md` | review |
-| `backend` | API design, database and incident response documents, plus the matching rules in `AGENTS.md` and the PR template; turn it off for libraries and CLIs | review |
-| `ci` | `.github/workflows/keel.yml` — gofmt/vet/race tests/golangci-lint, package scripts, ruff/pytest, vulnerability audits | GitHub Actions |
+| `docs` | `docs/standards/` + project-owned `docs/ARCHITECTURE_MAP.md` (< 50 lines) and `PROJECT.md` | review |
+| `backend` | API design, database and incident response docs, matching rules in `AGENTS.md` / PR template, SQL ratchets | review + CI |
+| `ci` | `.github/workflows/keel.yml` — Go/Node/Python checks, `ci-guards` timeout checks, draft skipping, single `verify` gate | GitHub Actions |
 | `commit-lint` | Conventional Commits check of PR titles | GitHub Actions |
+| `pr-contract` | Required PR body sections + optional linked-issue check (`require_linked_issue`) | GitHub Actions |
 | `secrets` | `.gitleaks.toml` + full-history scan | GitHub Actions, local hook |
+| `ratchets` | `.keel/ratchets.yml` + `.keel/ratchet-baseline.txt` — SQL, logging, flaky-sleep checks | GitHub Actions, CLI |
 | `hooks` | `lefthook.yml` — secret scan and formatters on commit | git |
-| `github` | `.keel/required-checks.txt` for `keel github` | GitHub ruleset |
-| `pr-template`, `codeowners`, `dependabot`, `security-policy`, `editorconfig`, `gitignore` | the usual repository files | GitHub |
-| `ai` | `AGENTS.md`, `CLAUDE.md`, Claude Code hooks (format edits, block `--no-verify` and force pushes) | the assistant / Claude Code |
+| `github` | `.keel/required-checks.txt` for `keel github` (1 check `verify` by default) | GitHub ruleset |
+| `pr-template`, `issue-templates`, `codeowners`, `dependabot`, `security-policy`, `editorconfig`, `gitignore` | PR template, structured issue forms, CODEOWNERS, Dependabot, security policy, editor/git defaults | GitHub |
+| `ai` | `AGENTS.md`, `CLAUDE.md`, `<dir>/AGENTS.md` (`keel module add`), Claude Code hooks | assistant / Claude Code |
+| `release` *(opt-in)* | `.github/workflows/release.yml` — serial `workflow_dispatch` release, monotonic semver, post-deploy verify, automatic rollback + P0 alert | GitHub Actions |
+| `probes` *(opt-in)* | `ops/probes.yml` + `.github/workflows/probes.yml` — scheduled endpoint & vendor checks, state-transition alerting (Feishu/Slack/webhook) | GitHub Actions, CLI |
 
 Details: [docs/components.md](docs/components.md). All generated files are in English.
 
@@ -119,10 +136,12 @@ Details: [docs/components.md](docs/components.md). All generated files are in En
 | You want to… | Do this |
 | --- | --- |
 | Adjust any generated file | Edit it. `keel update` merges around your changes. |
-| Record project conventions | `docs/standards/PROJECT.md` and the *Project-specific rules* section of `AGENTS.md` |
-| Add your own CI checks | Another workflow file; append the check names to `.keel/required-checks.txt`, then `keel github` |
+| Record project architecture & conventions | `docs/ARCHITECTURE_MAP.md` (< 50 lines), `docs/standards/PROJECT.md`, and `keel module add <dir>` |
+| Add custom mechanical checks | Append rules to `.keel/ratchets.yml` and run `keel ratchet check` |
+| Require linked issues on every PR | `keel set require_linked_issue=true` |
 | Gate a deploy on keel's checks | `keel set ci_mode=reusable`, call `./.github/workflows/keel.yml` from your pipeline and add `needs:` |
-| Change a rule for every project | Fork or contribute to keel, release, then `keel update` in each project |
+| Enable controlled production releases | `keel enable release`, configure `POST_DEPLOY_HEALTH_URL` / webhook secrets |
+| Enable synthetic endpoint & vendor probes | `keel enable probes`, edit `ops/probes.yml`, test with `keel probe run --dry-run` |
 
 All answers are documented in [docs/configuration.md](docs/configuration.md).
 

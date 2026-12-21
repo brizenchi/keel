@@ -3,8 +3,10 @@
 #
 # Snapshots the working tree (including uncommitted changes) into a throwaway
 # Git repository, then exercises the CLI and the rendered output:
-# components on/off, languages, CI modes, every configuration command, update
-# merges, GitHub dry runs and commit-message linting.
+# components on/off, languages, CI modes, aggregate gate, draft skipping,
+# PR contract, CI guards, modules, ratchets, release & post-deploy verify,
+# synthetic probes, every configuration command, update merges, GitHub dry runs
+# and commit-message linting.
 #
 # Requires: uv, git, python3, actionlint, shellcheck.
 # The CLI runs under $KEEL_TEST_BASH (default /bin/bash, i.e. bash 3.2 on
@@ -93,12 +95,29 @@ assert ruleset["name"] == "keel"
 print(sum(len(r["parameters"]["required_status_checks"]) for r in ruleset["rules"] if r["type"] == "required_status_checks"))'
 }
 
+extract_workflow_python() { # extract_workflow_python <workflow.yml> <step-name>
+  python3 - "$1" "$2" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+for job in (doc.get("jobs") or {}).values():
+    for step in (job.get("steps") or []):
+        if step.get("name") == sys.argv[2]:
+            run = step["run"]
+            start = run.index("<<'PY'\n") + len("<<'PY'\n")
+            end = run.rindex("\nPY")
+            print(run[start:end])
+            sys.exit(0)
+sys.exit(f"step {sys.argv[2]!r} not found in {sys.argv[1]}")
+PY
+}
+
 # ---------------------------------------------------------------- static
 
 echo "== static checks"
 check "reusable workflows pass actionlint" "(cd '$repo' && actionlint .github/workflows/*.yml)"
 check "shellcheck: CLI, install.sh, hooks" "shellcheck -x '$repo/template/.keel/bin/keel' '$repo/install.sh' '$repo'/template/*/hooks/*.sh"
 check "CLI parses with $test_bash" "'$test_bash' -n '$repo/template/.keel/bin/keel'"
+check "repo markdown links pass" "python3 '$repo/tests/linkcheck.py' '$repo' README.md README.zh-CN.md docs CHANGELOG.md >/dev/null"
 check "CHANGELOG has a section for the CLI version" \
   "grep -q \"^## \\[\$(sed -n 's/^KEEL_CLI_VERSION=\"\\(.*\\)\"\$/\\1/p' '$repo/template/.keel/bin/keel')\\]\" '$repo/CHANGELOG.md'"
 
@@ -114,37 +133,58 @@ snapshot "$work/tpl" v2.0.0
 
 # ---------------------------------------------------------------- init
 
-echo "== init: all components, Go + Node (standalone)"
+echo "== init: default components, Go + Node (standalone, aggregate gate)"
 d=$(new_repo full)
 (cd "$d" && keel init --defaults -- --data 'languages=["go","node"]' \
   --data 'node_projects=[{"dir":"web","scripts":"verify","package_manager":"npm"}]' >/dev/null)
-for f in .keel/answers.yml .keel/bin/keel .keel/required-checks.txt .github/workflows/keel.yml lefthook.yml \
-         .gitleaks.toml .github/pull_request_template.md .github/CODEOWNERS .github/dependabot.yml SECURITY.md \
-         .editorconfig .gitignore AGENTS.md CLAUDE.md .claude/settings.json docs/standards/GO.md docs/standards/NODE.md \
-         docs/standards/AI_ASSISTANTS.md docs/standards/PROJECT.md docs/standards/API_STANDARD.md \
+for f in .keel/answers.yml .keel/bin/keel .keel/required-checks.txt .keel/ratchets.yml .keel/ratchet-baseline.txt \
+         .github/workflows/keel.yml lefthook.yml .gitleaks.toml .github/pull_request_template.md \
+         .github/ISSUE_TEMPLATE/bug_report.yml .github/ISSUE_TEMPLATE/feature_request.yml \
+         .github/ISSUE_TEMPLATE/cross_module_change.yml .github/ISSUE_TEMPLATE/config.yml \
+         .github/CODEOWNERS .github/dependabot.yml SECURITY.md .editorconfig .gitignore \
+         AGENTS.md CLAUDE.md .claude/settings.json docs/ARCHITECTURE_MAP.md \
+         docs/standards/GO.md docs/standards/NODE.md docs/standards/AI_ASSISTANTS.md \
+         docs/standards/PROJECT.md docs/standards/API_STANDARD.md \
          docs/standards/DATABASE.md docs/standards/INCIDENT_RESPONSE.md; do
   check "generated $f" "[ -e '$d/$f' ]"
 done
+check "release and probes are opt-in by default" "[ ! -e '$d/.github/workflows/release.yml' ] && [ ! -e '$d/ops/probes.yml' ]"
+check "ARCHITECTURE_MAP.md is under 50 lines" "[ \"\$(wc -l < '$d/docs/ARCHITECTURE_MAP.md' | tr -d ' ')\" -lt 50 ]"
 check "no PYTHON.md without python" "[ ! -e '$d/docs/standards/PYTHON.md' ]"
 check "github_repo detected from origin" "grep -q 'github_repo: acme/full' '$d/.keel/answers.yml'"
 check "installed version recorded" "grep -q '_commit: v2.0.0' '$d/.keel/answers.yml'"
 check "workflows use @v2" "grep -q 'brizenchi/keel/.github/workflows/go.yml@v2' '$d/.github/workflows/keel.yml'"
 check "explicit package manager" "grep -q 'package-manager: \"npm\"' '$d/.github/workflows/keel.yml'"
 check "standalone runs on push to main" "grep -q 'branches: \[main\]' '$d/.github/workflows/keel.yml'"
+check "pull_request listens for ready_for_review and edited" "grep -q 'ready_for_review' '$d/.github/workflows/keel.yml' && grep -q 'edited' '$d/.github/workflows/keel.yml'"
+check "draft skipping enabled by default" "grep -q '!github.event.pull_request.draft' '$d/.github/workflows/keel.yml'"
+check "aggregate verify job present" "grep -q '^  verify:' '$d/.github/workflows/keel.yml'"
+check "required-checks locks only verify" "grep -qx 'verify' '$d/.keel/required-checks.txt'"
+check "github dry run lists 1 aggregate required check" "[ \"\$(github_dry_run_checks '$d')\" = 1 ]"
+check "issue template config links to repo" "grep -q 'github.com/acme/full/security/advisories/new' '$d/.github/ISSUE_TEMPLATE/config.yml'"
 lint_output "$d"
-check "github dry run lists 5 required checks" "[ \"\$(github_dry_run_checks '$d')\" = 5 ]"
 commit_all "$d"
 check "status runs" "(cd '$d' && keel status >/dev/null)"
 out=$(cd "$d" && keel status); check "status reports up to date" "grep -q 'up to date (v2.0.0)' <<<\"\$out\""
 check "refuses to init twice" "! (cd '$d' && keel init --defaults >/dev/null 2>&1)"
 
+echo "== init: legacy per-check mode (ci_aggregate_gate=false)"
+d=$(new_repo legacy_checks)
+(cd "$d" && keel init --defaults -- --data 'languages=["go","node"]' \
+  --data ci_aggregate_gate=false --data ci_skip_draft=false \
+  --data 'node_projects=[{"dir":"web","scripts":"verify","package_manager":"npm"}]' >/dev/null)
+check "no verify job when ci_aggregate_gate=false" "! grep -q '^  verify:' '$d/.github/workflows/keel.yml'"
+check "no draft skip when ci_skip_draft=false" "! grep -q 'pull_request.draft' '$d/.github/workflows/keel.yml'"
+check "github dry run lists all 8 individual checks" "[ \"\$(github_dry_run_checks '$d')\" = 8 ]"
+lint_output "$d"
+
 echo "== init: minimal (docs only, no languages)"
 d=$(new_repo minimal)
 (cd "$d" && keel init --defaults -- --data 'components=["docs"]' >/dev/null)
-for f in .github/workflows/keel.yml lefthook.yml .gitleaks.toml AGENTS.md .claude .keel/required-checks.txt SECURITY.md .github/CODEOWNERS; do
+for f in .github/workflows/keel.yml lefthook.yml .gitleaks.toml AGENTS.md .claude .keel/required-checks.txt SECURITY.md .github/CODEOWNERS .github/ISSUE_TEMPLATE .keel/ratchets.yml; do
   check "not generated: $f" "[ ! -e '$d/$f' ]"
 done
-check "docs generated" "[ -f '$d/docs/standards/README.md' ]"
+check "docs and ARCHITECTURE_MAP generated" "[ -f '$d/docs/standards/README.md' ] && [ -f '$d/docs/ARCHITECTURE_MAP.md' ]"
 check "no SECURITY.md link without security-policy" "! grep -q '(../../SECURITY.md)' '$d/docs/standards/SECURITY_STANDARD.md'"
 lint_output "$d"
 
@@ -157,6 +197,7 @@ done
 check "AGENTS.md has no HTTP API rules" "! grep -q 'HTTP APIs' '$d/AGENTS.md'"
 check "AGENTS.md has no money rule" "! grep -q 'float types for money' '$d/AGENTS.md'"
 check "PR template has no API/database items" "! grep -q 'Database changed' '$d/.github/pull_request_template.md'"
+check "ratchets.yml omits SQL rules when backend=false" "! grep -q 'sql-string-concat' '$d/.keel/ratchets.yml'"
 lint_output "$d"
 commit_all "$d"
 out=$(cd "$d" && keel components); check "components lists backend as off" "grep -q 'off backend' <<<\"\$out\""
@@ -174,11 +215,261 @@ d=$(new_repo mono)
   --data 'python_projects=[{"dir":"tools/etl","test_command":"pytest -q"}]' \
   --data ci_mode=reusable --data ci_caller_job=checks --data 'commit_scopes=["api","etl"]' >/dev/null)
 check "reusable trigger" "grep -q '^  workflow_call:' '$d/.github/workflows/keel.yml'"
-check "prefixed required check" "grep -qx 'checks / go-services-api / check' '$d/.keel/required-checks.txt'"
-check "lint=false omits lint check" "! grep -q 'go-services-api / lint' '$d/.keel/required-checks.txt'"
+check "prefixed aggregate verify check" "grep -qx 'checks / verify' '$d/.keel/required-checks.txt'"
 check "ruff hook for python" "grep -q 'ruff-format' '$d/lefthook.yml'"
 check "commit scopes documented" "grep -q '\`api\`' '$d/docs/standards/GIT_WORKFLOW.md'"
 lint_output "$d"
+commit_all "$d"
+(cd "$d" && keel set ci_aggregate_gate=false >/dev/null)
+check "prefixed required check when aggregate off" "grep -qx 'checks / go-services-api / check' '$d/.keel/required-checks.txt'"
+check "lint=false omits lint check" "! grep -q 'go-services-api / lint' '$d/.keel/required-checks.txt'"
+
+# ---------------------------------------------------------------- module CLI
+
+echo "== module: keel module add / list"
+d=$(new_repo modtest)
+(cd "$d" && keel init --defaults -- --data 'languages=["go"]' >/dev/null); commit_all "$d"
+(cd "$d" && keel module add services/billing --owner @billing-team --summary "Invoices and ledger" >/dev/null)
+check "module add creates services/billing/AGENTS.md" "[ -f '$d/services/billing/AGENTS.md' ]"
+check "module AGENTS has Boundaries & Ownership" "grep -q '^## Boundaries & Ownership' '$d/services/billing/AGENTS.md'"
+check "module AGENTS has Invariants" "grep -q '^## Invariants (Must Never Break)' '$d/services/billing/AGENTS.md'"
+check "module AGENTS has Traps" "grep -q '^## Traps That Already Cost Us' '$d/services/billing/AGENTS.md'"
+check "module AGENTS records owner and summary" "grep -q '@billing-team' '$d/services/billing/AGENTS.md' && grep -q 'Invoices and ledger' '$d/services/billing/AGENTS.md'"
+printf '\n- Custom invariant: never mutate settled invoices.\n' >> "$d/services/billing/AGENTS.md"
+out=$(cd "$d" && keel module add services/billing --owner @other 2>&1)
+check "module add warns and does not overwrite" "grep -q 'already exists' <<<\"\$out\" && grep -q 'never mutate settled invoices' '$d/services/billing/AGENTS.md'"
+out=$(cd "$d" && keel module list)
+check "module list reports created module" "grep -q 'services/billing/AGENTS.md' <<<\"\$out\" && grep -q '@billing-team' <<<\"\$out\""
+
+# ---------------------------------------------------------------- pr-contract & guard.sh
+
+echo "== pr-contract workflow script & guard.sh"
+pr_script="$work/pr_contract_check.py"
+extract_workflow_python "$repo/.github/workflows/pr-contract.yml" "Check PR body contract" > "$pr_script"
+
+good_body=$'## What and why\n\nFixes race condition in billing webhook retry handler.\n\n## Impact and risk\n\nLow risk. Rollback by reverting this PR.\n'
+check "pr-contract accepts valid PR body" \
+  "PR_BODY=\"\$good_body\" PR_TITLE='fix(billing): serialize retries' PR_ACTOR='alice' REQUIRE_LINKED_ISSUE=false REQUIRED_SECTIONS='What and why,Impact and risk' python3 '$pr_script' >/dev/null"
+
+empty_template=$'## What and why\n\n<!-- Context -->\n\n## Impact and risk\n\n- [ ] New configuration: example\n<!-- Rollback -->\n'
+check "pr-contract rejects comments-only and unchecked template" \
+  "! PR_BODY=\"\$empty_template\" PR_TITLE='feat: test' PR_ACTOR='alice' REQUIRE_LINKED_ISSUE=false REQUIRED_SECTIONS='What and why,Impact and risk' python3 '$pr_script' >/dev/null"
+
+na_body=$'## What and why\n\nAdd cache.\n\n## Impact and risk\n\nN/A\n'
+check "pr-contract rejects placeholder N/A" \
+  "! PR_BODY=\"\$na_body\" PR_TITLE='feat: cache' PR_ACTOR='alice' REQUIRE_LINKED_ISSUE=false REQUIRED_SECTIONS='What and why,Impact and risk' python3 '$pr_script' >/dev/null"
+
+commented_issue=$'## What and why\n\nFix crash.\n<!-- Closes #123 -->\n\n## Impact and risk\n\nRollback via git revert.\n'
+check "pr-contract rejects missing linked issue when required" \
+  "! PR_BODY=\"\$commented_issue\" PR_TITLE='fix: crash' PR_ACTOR='alice' REQUIRE_LINKED_ISSUE=true REQUIRED_SECTIONS='What and why,Impact and risk' python3 '$pr_script' >/dev/null"
+
+linked_kw=$'## What and why\n\nFix crash. Closes #123\n\n## Impact and risk\n\nRollback via git revert.\n'
+check "pr-contract accepts Closes #123 when required" \
+  "PR_BODY=\"\$linked_kw\" PR_TITLE='fix: crash' PR_ACTOR='alice' REQUIRE_LINKED_ISSUE=true REQUIRED_SECTIONS='What and why,Impact and risk' python3 '$pr_script' >/dev/null"
+
+linked_url=$'## What and why\n\nFix crash: https://github.com/acme/app/issues/42\n\n## Impact and risk\n\nRollback via git revert.\n'
+check "pr-contract accepts full GitHub issue URL when required" \
+  "PR_BODY=\"\$linked_url\" PR_TITLE='fix: crash' PR_ACTOR='alice' REQUIRE_LINKED_ISSUE=true REQUIRED_SECTIONS='What and why,Impact and risk' python3 '$pr_script' >/dev/null"
+
+check "pr-contract bypasses dependabot" \
+  "PR_BODY='' PR_TITLE='chore(deps): bump foo' PR_ACTOR='dependabot[bot]' REQUIRE_LINKED_ISSUE=true REQUIRED_SECTIONS='What and why,Impact and risk' python3 '$pr_script' >/dev/null"
+
+d=$(new_repo guardtest)
+(cd "$d" && keel init --defaults -- --data 'languages=["go"]' >/dev/null); commit_all "$d"
+check "guard.sh allows gh pr create when require_linked_issue=false" \
+  "CLAUDE_PROJECT_DIR='$d' '$d/.claude/hooks/guard.sh' <<< '{\"tool_input\":{\"command\":\"gh pr create --title test --body hello\"}}' >/dev/null 2>&1"
+(cd "$d" && keel set require_linked_issue=true >/dev/null); commit_all "$d"
+check "guard.sh blocks gh pr create without issue when require_linked_issue=true" \
+  "! CLAUDE_PROJECT_DIR='$d' '$d/.claude/hooks/guard.sh' <<< '{\"tool_input\":{\"command\":\"gh pr create --title test --body hello\"}}' >/dev/null 2>&1"
+check "guard.sh allows gh pr create with Closes #99 when require_linked_issue=true" \
+  "CLAUDE_PROJECT_DIR='$d' '$d/.claude/hooks/guard.sh' <<< '{\"tool_input\":{\"command\":\"gh pr create --title test --body '\''Fixes bug. Closes #99'\''\"}}' >/dev/null 2>&1"
+push_notice=$(CLAUDE_PROJECT_DIR="$d" "$d/.claude/hooks/guard.sh" <<< '{"tool_input":{"command":"git push origin main"}}' 2>&1)
+check "guard.sh emits non-blocking reminder on git push without issue ref" \
+  "grep -q 'require_linked_issue is enabled' <<<\"\$push_notice\""
+
+# ---------------------------------------------------------------- ci-guards
+
+echo "== ci-guards workflow script"
+guards_script="$work/ci_guards_check.py"
+extract_workflow_python "$repo/.github/workflows/ci-guards.yml" "Check workflow job timeouts" > "$guards_script"
+check "ci-guards passes on keel's own workflows" \
+  "MAX_TIMEOUT=60 WORKFLOWS_DIR='$repo/.github/workflows' python3 '$guards_script' >/dev/null"
+bad_wf="$work/bad_wf"; mkdir -p "$bad_wf"
+cat > "$bad_wf/test.yml" <<'YAML'
+name: test
+on: [pull_request]
+jobs:
+  caller:
+    uses: ./.github/workflows/other.yml
+  missing_timeout:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
+YAML
+check "ci-guards rejects PR runner job missing timeout-minutes" \
+  "! MAX_TIMEOUT=60 WORKFLOWS_DIR='$bad_wf' python3 '$guards_script' >/dev/null"
+cat > "$bad_wf/test.yml" <<'YAML'
+name: test
+on: [pull_request]
+jobs:
+  caller:
+    uses: ./.github/workflows/other.yml
+  with_timeout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: echo hi
+YAML
+check "ci-guards accepts bounded timeout-minutes and skips reusable callers" \
+  "MAX_TIMEOUT=60 WORKFLOWS_DIR='$bad_wf' python3 '$guards_script' >/dev/null"
+
+# ---------------------------------------------------------------- ratchets
+
+echo "== ratchets: init / check / prune + immutable migrations"
+d=$(new_repo rattest)
+(cd "$d" && keel init --defaults -- --data 'languages=["go","node","python"]' >/dev/null)
+mkdir -p "$d/pkg/repo" "$d/web" "$d/pyapp" "$d/migrations"
+cat > "$d/pkg/repo/user.go" <<'GO'
+package repo
+import "fmt"
+func GetUser(id string) string {
+    fmt.Println("legacy print")
+    return fmt.Sprintf("SELECT * FROM users WHERE id = '%s'", id)
+}
+GO
+cat > "$d/pkg/repo/user_test.go" <<'GO'
+package repo
+import "time"
+func TestLegacy() { time.Sleep(time.Second) }
+GO
+cat > "$d/migrations/001_init.sql" <<'SQL'
+CREATE TABLE users (id TEXT PRIMARY KEY);
+SQL
+commit_all "$d"
+check "ratchet check fails before init on legacy violations" "! (cd '$d' && keel ratchet check >/dev/null 2>&1)"
+(cd "$d" && keel ratchet init >/dev/null)
+check "ratchet init records baseline entries" "[ \"\$(grep -cvE '^(#|$)' '$d/.keel/ratchet-baseline.txt')\" = 3 ]"
+check "ratchet check passes immediately after init" "(cd '$d' && keel ratchet check >/dev/null)"
+commit_all "$d"
+
+printf 'console.log("new leak")\n' > "$d/web/app.ts"
+check "ratchet check fails on new console.log violation" "! (cd '$d' && keel ratchet check >/dev/null 2>&1)"
+rm "$d/web/app.ts"
+
+printf 'ALTER TABLE users ADD COLUMN name TEXT;\n' >> "$d/migrations/001_init.sql"
+check "ratchet check fails on edited historical SQL migration" "! (cd '$d' && keel ratchet check >/dev/null 2>&1)"
+(cd "$d" && git checkout -- migrations/001_init.sql)
+
+# Fix one legacy violation -> check reports stale entry, strict-prune fails, prune tightens baseline
+cat > "$d/pkg/repo/user_test.go" <<'GO'
+package repo
+func TestFixed() {}
+GO
+out=$(cd "$d" && keel ratchet check)
+check "ratchet check hints to prune fixed entry" "grep -q 'keel ratchet prune' <<<\"\$out\""
+check "ratchet check --strict-prune fails with stale entry" "! (cd '$d' && keel ratchet check --strict-prune >/dev/null 2>&1)"
+(cd "$d" && keel ratchet prune >/dev/null)
+check "ratchet prune tightens baseline to 2 entries" "[ \"\$(grep -cvE '^(#|$)' '$d/.keel/ratchet-baseline.txt')\" = 2 ]"
+check "ratchet check --strict-prune passes after prune" "(cd '$d' && keel ratchet check --strict-prune >/dev/null)"
+
+# Ensure prune NEVER adds a new violation to baseline
+printf 'print("sneaky")\n' > "$d/pyapp/worker.py"
+(cd "$d" && keel ratchet prune >/dev/null)
+check "ratchet prune never adds new violations" "! (cd '$d' && keel ratchet check >/dev/null 2>&1)"
+rm "$d/pyapp/worker.py"
+
+# ---------------------------------------------------------------- release & post-deploy-verify
+
+echo "== release & post-deploy-verify"
+d=$(new_repo reltest)
+(cd "$d" && keel init --defaults -- --data 'languages=["go"]' >/dev/null); commit_all "$d"
+(cd "$d" && keel enable release >/dev/null)
+check "enable release generates release.yml" "[ -f '$d/.github/workflows/release.yml' ]"
+check "release.yml has serial concurrency lock" "grep -q 'cancel-in-progress: false' '$d/.github/workflows/release.yml'"
+check "release.yml calls post-deploy-verify@v2" "grep -q 'brizenchi/keel/.github/workflows/post-deploy-verify.yml@v2' '$d/.github/workflows/release.yml'"
+check "release.yml has rollback job that exits 1" "grep -q '^  rollback:' '$d/.github/workflows/release.yml' && grep -q 'exit 1' '$d/.github/workflows/release.yml'"
+lint_output "$d"
+
+pdv_script="$work/post_deploy_verify.py"
+extract_workflow_python "$repo/.github/workflows/post-deploy-verify.yml" "HTTP health probe" > "$pdv_script"
+
+# Start a tiny local HTTP test server on an ephemeral port
+srv_port_file="$work/srv.port"
+python3 - "$srv_port_file" <<'PY' &
+import http.server, socketserver, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/healthz":
+            self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
+        else:
+            self.send_response(503); self.end_headers(); self.wfile.write(b'{"status":"down"}')
+    def log_message(self, *args): pass
+srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+srv_pid=$!
+trap 'kill "$srv_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$srv_port_file" ] && break; sleep 0.1; done
+srv_port=$(cat "$srv_port_file")
+
+check "post-deploy-verify passes on healthy endpoint" \
+  "HEALTH_URL='http://127.0.0.1:$srv_port/healthz' EXPECT_STATUS=200 EXPECT_BODY='\"status\":\"ok\"' MAX_LATENCY_MS=5000 TIMEOUT_SECONDS=5 RETRIES=1 RETRY_INTERVAL=0 python3 '$pdv_script' >/dev/null"
+check "post-deploy-verify fails on unhealthy endpoint" \
+  "! HEALTH_URL='http://127.0.0.1:$srv_port/down' EXPECT_STATUS=200 EXPECT_BODY='' MAX_LATENCY_MS=5000 TIMEOUT_SECONDS=5 RETRIES=1 RETRY_INTERVAL=0 python3 '$pdv_script' >/dev/null"
+
+# ---------------------------------------------------------------- probes
+
+echo "== probes: ops/probes.yml & keel probe run"
+d=$(new_repo probetest)
+(cd "$d" && keel init --defaults -- --data 'languages=["go"]' >/dev/null); commit_all "$d"
+(cd "$d" && keel enable probes >/dev/null)
+check "enable probes generates ops/probes.yml and probes.yml" "[ -f '$d/ops/probes.yml' ] && [ -f '$d/.github/workflows/probes.yml' ]"
+check "ops/probes.yml defaults to feishu with 5 standard routes" \
+  "grep -q 'alert_format: feishu' '$d/ops/probes.yml' && grep -q 'p0_prod:' '$d/ops/probes.yml' && grep -q 'ext_api:' '$d/ops/probes.yml'"
+lint_output "$d"
+check "probe run --dry-run passes on empty config" "(cd '$d' && keel probe run --dry-run >/dev/null)"
+
+cat > "$d/ops/probes.yml" <<YAML
+version: 1
+alert_format: feishu
+repeat_alert_minutes: 60
+routing:
+  p0_prod: ALERT_WEBHOOK_P0_PROD
+  ext_api: ALERT_WEBHOOK_EXT_API
+  heartbeat: ALERT_WEBHOOK_HEARTBEAT
+endpoints:
+  - name: local-ok
+    url: http://127.0.0.1:${srv_port}/healthz
+    expect_status: [200]
+    expect_body: '"status":"ok"'
+    timeout_ms: 2000
+    severity: P0
+    route: p0_prod
+vendors:
+  - name: local-down
+    url: http://127.0.0.1:${srv_port}/down
+    expect_status: [200]
+    timeout_ms: 2000
+    severity: P2
+    route: ext_api
+YAML
+out=$(cd "$d" && keel probe run --dry-run 2>&1 || true)
+check "probe run --dry-run reports OK + FAIL and previews Feishu card" \
+  "grep -q 'OK   \[endpoint\] local-ok' <<<\"\$out\" && grep -q 'FAIL \[vendor\] local-down' <<<\"\$out\" && grep -q '\"msg_type\": \"interactive\"' <<<\"\$out\""
+
+# Test state transition: FIRING -> suppressed ongoing -> RESOLVED
+state_file="$d/.keel/probe-state.json"
+out1=$(cd "$d" && keel probe run --state "$state_file" 2>&1 || true)
+check "first failure triggers FIRING alert (gracefully skipped without secret)" "grep -q 'skip alert: route .ext_api.' <<<\"\$out1\""
+out2=$(cd "$d" && keel probe run --state "$state_file" 2>&1 || true)
+check "immediate repeat failure suppresses duplicate alert" "! grep -q 'skip alert: route .ext_api.' <<<\"\$out2\""
+sed -i.bak 's#/down#/healthz#' "$d/ops/probes.yml" && rm "$d/ops/probes.yml.bak"
+out3=$(cd "$d" && keel probe run --state "$state_file" --dry-run --heartbeat 2>&1)
+check "recovery triggers RESOLVED and heartbeat uses heartbeat route" \
+  "grep -q '\[RESOLVED\] local-down' <<<\"\$out3\" && grep -q 'route=heartbeat' <<<\"\$out3\""
+
+kill "$srv_pid" 2>/dev/null || true
 
 # ---------------------------------------------------------------- configure
 
@@ -186,9 +477,10 @@ echo "== configure: enable / disable / set / add / remove"
 d=$(new_repo cfg)
 (cd "$d" && keel init --defaults -- --data 'languages=["go"]' >/dev/null); commit_all "$d"
 
-(cd "$d" && keel disable ai dependabot >/dev/null)
+(cd "$d" && keel disable ai dependabot issue-templates >/dev/null)
 check "disable ai removes AGENTS.md and .claude" "[ ! -e '$d/AGENTS.md' ] && [ ! -e '$d/.claude' ]"
 check "disable dependabot removes dependabot.yml" "[ ! -e '$d/.github/dependabot.yml' ]"
+check "disable issue-templates removes ISSUE_TEMPLATE" "[ ! -e '$d/.github/ISSUE_TEMPLATE' ]"
 check "disable keeps the installed version" "grep -q '_commit: v2.0.0' '$d/.keel/answers.yml'"
 commit_all "$d"
 
@@ -214,6 +506,8 @@ rm "$d/dirty.txt"
 check "set default_branch updates the workflow" "grep -q 'branches: \[develop\]' '$d/.github/workflows/keel.yml'"
 commit_all "$d"
 
+(cd "$d" && keel set ci_aggregate_gate=false >/dev/null)
+commit_all "$d"
 (cd "$d" && keel add go_modules dir=services/api lint=false >/dev/null)
 check "add go module adds a job" "grep -q 'go-services-api:' '$d/.github/workflows/keel.yml'"
 check "add go module keeps lint=false" "! grep -q 'go-services-api / lint' '$d/.keel/required-checks.txt'"
@@ -237,8 +531,12 @@ lint_output "$d"
 echo "== update: keeps local edits, applies upstream changes"
 d=$(new_repo upd)
 (cd "$d" && keel init --defaults -- --data 'languages=["go"]' >/dev/null); commit_all "$d"
+(cd "$d" && keel enable probes >/dev/null); commit_all "$d"
 printf '\n- Local rule: services talk through the gateway only.\n' >> "$d/AGENTS.md"
 printf '\nProject owned text.\n' >> "$d/docs/standards/PROJECT.md"
+printf '\n<!-- Custom architecture map note -->\n' >> "$d/docs/ARCHITECTURE_MAP.md"
+printf 'logging-contract-go|pkg/a.go|deadbeef1234#1\n' >> "$d/.keel/ratchet-baseline.txt"
+printf '# custom probe comment\n' >> "$d/ops/probes.yml"
 sed -i.bak 's/aim for under 400 changed lines/aim for under 300 changed lines/' "$d/docs/standards/GIT_WORKFLOW.md" && rm "$d/docs/standards/GIT_WORKFLOW.md.bak"
 # answers written before the backend question existed
 sed -i.bak '/^backend: /d' "$d/.keel/answers.yml" && rm "$d/.keel/answers.yml.bak"
@@ -246,6 +544,9 @@ commit_all "$d"
 gw="$work/tpl/template/[% if 'docs' in components %]docs[% endif %]/standards/GIT_WORKFLOW.md.jinja"
 sed -i.bak 's/\*\*Never force-push `\[\[ default_branch \]\]`/**Do not ever force-push `[[ default_branch ]]`/' "$gw" && rm "$gw.bak"
 printf '\nNew upstream paragraph.\n' >> "$work/tpl/template/[% if 'docs' in components %]docs[% endif %]/standards/PROJECT.md.jinja"
+printf '\nNew upstream arch line.\n' >> "$work/tpl/template/[% if 'docs' in components %]docs[% endif %]/ARCHITECTURE_MAP.md.jinja"
+printf '# upstream baseline line\n' >> "$work/tpl/template/.keel/[% if 'ratchets' in components %]ratchet-baseline.txt[% endif %]"
+printf '# upstream probes line\n' >> "$work/tpl/template/[% if 'probes' in components %]ops[% endif %]/probes.yml.jinja"
 # the new release also changes the CLI, which then replaces itself mid-run
 cli="$work/tpl/template/.keel/bin/keel"
 { head -1 "$cli"; printf '# %s\n' "padding that shifts every byte offset in the file" "$(printf 'x%.0s' $(seq 1 200))"; tail -n +2 "$cli"; } > "$cli.new"
@@ -258,6 +559,9 @@ check "local doc edit kept" "grep -q 'aim for under 300 changed lines' '$d/docs/
 check "upstream doc change applied" "grep -q 'Do not ever force-push \`main\`' '$d/docs/standards/GIT_WORKFLOW.md'"
 check "answers without backend keep backend docs" "[ -f '$d/docs/standards/API_STANDARD.md' ] && grep -q 'backend: true' '$d/.keel/answers.yml'"
 check "PROJECT.md untouched" "grep -q 'Project owned text.' '$d/docs/standards/PROJECT.md' && ! grep -q 'New upstream paragraph.' '$d/docs/standards/PROJECT.md'"
+check "ARCHITECTURE_MAP.md untouched" "grep -q 'Custom architecture map note' '$d/docs/ARCHITECTURE_MAP.md' && ! grep -q 'New upstream arch line.' '$d/docs/ARCHITECTURE_MAP.md'"
+check "ratchet-baseline.txt untouched" "grep -q 'deadbeef1234#1' '$d/.keel/ratchet-baseline.txt' && ! grep -q 'upstream baseline line' '$d/.keel/ratchet-baseline.txt'"
+check "ops/probes.yml untouched" "grep -q 'custom probe comment' '$d/ops/probes.yml' && ! grep -q 'upstream probes line' '$d/ops/probes.yml'"
 check "answers record v2.1.0" "grep -q '_commit: v2.1.0' '$d/.keel/answers.yml'"
 check "the project's CLI was updated" "grep -q 'padding that shifts' '$d/.keel/bin/keel'"
 

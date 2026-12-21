@@ -7,6 +7,30 @@ reusable-workflow inputs are the public API.
 
 ## [Unreleased]
 
+### Added
+
+- Layered AI context & module facts:
+  - Project-owned `docs/ARCHITECTURE_MAP.md` (< 50 lines) for humans to see module boundaries, data flow, and owners.
+  - `keel module add <dir> [--owner <@handle>] [--summary '<text>']` and `keel module list` CLI commands to scaffold and discover non-overwriting module-level `<dir>/AGENTS.md` guides (`Boundaries & Ownership`, `Invariants (Must Never Break)`, `Traps That Already Cost Us`).
+  - Updated `docs/standards/TESTING.md` and root `AGENTS.md` with high-value invariant testing principles and targeted local test guidance.
+- Issue forms & PR contract enforcement:
+  - `issue-templates` component generating `.github/ISSUE_TEMPLATE/{bug_report.yml,feature_request.yml,cross_module_change.yml,config.yml}`.
+  - `pr-contract` component and reusable `.github/workflows/pr-contract.yml` validating required PR body sections (`What and why`, `Impact and risk`) and optional linked-issue references (`require_linked_issue: true`).
+  - Claude Code `.claude/hooks/guard.sh` linked-issue guard for `gh pr create` and reminder for `git push` when `require_linked_issue: true`.
+- CI aggregate gate, draft skipping, and meta-guards:
+  - `ci_aggregate_gate` (default `true`): single `verify` job in `keel.yml` aggregating all enabled required checks so `.keel/required-checks.txt` locks one check (`verify` or `<caller> / verify`); set `false` for per-job check lists.
+  - `ci_skip_draft` (default `true`): skips expensive build, test, secret-scan, and ratchet jobs on draft PRs until `ready_for_review`.
+  - Reusable `.github/workflows/ci-guards.yml` verifying every PR workflow runner job defines a bounded `timeout-minutes`.
+- Mechanical per-rule checks & monotonic ratchet baseline:
+  - `ratchets` component generating `.keel/ratchets.yml` (SQL string interpolation, immutable historical SQL migrations, structured logging contract, flaky test sleeps) and project-owned `.keel/ratchet-baseline.txt`.
+  - Reusable `.github/workflows/ratchets.yml` and `keel ratchet init | check | prune` CLI commands.
+- Controlled production releases & post-deploy verification:
+  - Opt-in `release` component generating `.github/workflows/release.yml` (`workflow_dispatch` with `rc`/`patch`/`minor`/`major`, `ref`, `dry_run`, serial concurrency lock, monotonic semver check, post-deploy verification, automatic rollback and P0 alert on failure).
+  - Reusable `.github/workflows/post-deploy-verify.yml` (HTTP health probe + optional smoke command).
+- Pure GitHub Actions synthetic probes & vendor health checks:
+  - Opt-in `probes` component generating project-owned `ops/probes.yml` and `.github/workflows/probes.yml` with GitHub Actions Cache state-transition alerting (`OK -> FAIL` immediate, `FAIL -> OK` recovery, ongoing hourly) and 5 standard alert route slots (`p0_prod`, `release_git`, `data_pipeline`, `db_errors`, `ext_api`) plus optional `heartbeat`.
+  - `alert_provider` option (`feishu` | `slack` | `webhook`, default `feishu`) and `keel probe run [--config FILE] [--state FILE] [--dry-run] [--heartbeat]` CLI command.
+
 ## [2.1.2] — 2026-10-08
 
 ### Fixed

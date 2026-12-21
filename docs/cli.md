@@ -2,15 +2,16 @@
 
 `keel` is a single bash script. It is installed globally by
 [`install.sh`](../install.sh) and copied into every project as `.keel/bin/keel`.
-It drives [Copier](https://copier.readthedocs.io/) (through `uvx` or `pipx`) and
-the GitHub CLI.
+It drives [Copier](https://copier.readthedocs.io/) (through `uvx` or `pipx`),
+Python3 standard tooling, and the GitHub CLI.
 
 Requirements: `git`, `uv` or `pipx`, and `python3` with PyYAML or `uv`.
 Optional: `lefthook`, `gitleaks`, `gh`.
 
-Commands that change files (`init`, `config`, `enable`, `disable`, `set`, `add`,
-`remove`, `update`) refuse to run on a dirty working tree and print the changed
-files when they finish, so every change is one reviewable diff.
+Commands that change template-managed files (`init`, `config`, `enable`,
+`disable`, `set`, `add`, `remove`, `update`) refuse to run on a dirty working
+tree and print the changed files when they finish, so every change is one
+reviewable diff.
 
 ## Install and inspect
 
@@ -46,9 +47,9 @@ These commands keep the installed version (`--vcs-ref=:current:`); use
 | --- | --- | --- |
 | `keel config` | | Re-ask every question with current answers as defaults |
 | `keel components` | | List components and whether they are enabled |
-| `keel enable <c>...` | `keel enable ai hooks` | Add components; their files are generated |
+| `keel enable <c>...` | `keel enable release probes` | Add components; their files are generated |
 | `keel disable <c>...` | `keel disable dependabot` | Remove components; their files are deleted |
-| `keel set <k>=<v>...` | `keel set ci_mode=reusable ci_caller_job=checks` | Change answers |
+| `keel set <k>=<v>...` | `keel set require_linked_issue=true alert_provider=slack` | Change answers |
 | `keel add <list> ...` | `keel add go_modules dir=services/api lint=false` | Append an entry (replaces one with the same `dir`) |
 | | `keel add commit_scopes api web` | Append scopes |
 | `keel remove <list> <dir\|value>` | `keel remove node_projects web` | Remove an entry |
@@ -92,6 +93,42 @@ Validates a commit subject against Conventional Commits:
 `type(scope)!: subject`, types `feat fix perf refactor docs test build ci chore revert`,
 subject ≤ 72 characters. Without arguments it checks `$COMMIT_TITLE` or the
 last commit.
+
+## Modules, ratchets and probes
+
+### `keel module add <dir> [--owner <@handle>] [--summary '<text>']`
+
+Scaffolds a project-owned `<dir>/AGENTS.md` with three fixed sections:
+`Boundaries & Ownership`, `Invariants (Must Never Break)`, and
+`Traps That Already Cost Us`. If `<dir>/AGENTS.md` already exists, warns and
+exits without overwriting it.
+
+### `keel module list`
+
+Lists all subdirectory `AGENTS.md` files in the repository along with their
+recorded owner and summary.
+
+### `keel ratchet init | check | prune`
+
+Manages mechanical per-rule checks defined in `.keel/ratchets.yml` against the
+monotonic baseline in `.keel/ratchet-baseline.txt`.
+
+| Subcommand | Options | Behaviour |
+| --- | --- | --- |
+| `keel ratchet init` | `[--config FILE] [--baseline FILE]` | Scans git-tracked files and records existing debt in `.keel/ratchet-baseline.txt` |
+| `keel ratchet check` | `[--config FILE] [--baseline FILE] [--base REF] [--strict-prune]` | Fails (exit 1) on any new violation not in the baseline or any edited historical SQL migration; reports fixed entries that can be pruned (fails with `--strict-prune`) |
+| `keel ratchet prune` | `[--config FILE] [--baseline FILE]` | Removes fixed entries from the baseline; never adds new violations |
+
+### `keel probe run [--config ops/probes.yml] [--state FILE] [--dry-run] [--heartbeat]`
+
+Validates `ops/probes.yml`, executes every configured endpoint and vendor check
+using Python's standard library, and evaluates state transitions (`OK -> FAIL`
+immediate `FIRING`, `FAIL -> OK` `RESOLVED`, ongoing outages re-notified hourly).
+
+- `--dry-run` validates config, runs probes, and prints the exact Feishu / Slack /
+  generic JSON alert payloads without posting webhooks or modifying `--state`.
+- `--heartbeat` sends a summary to the `heartbeat` route only (never to `p0_prod`).
+- Missing webhook environment variables are skipped gracefully.
 
 ## Environment
 

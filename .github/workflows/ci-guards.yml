@@ -1,0 +1,152 @@
+# Reusable: CI meta-guards for GitHub Actions workflows.
+# Verifies every runner job in PR-triggered workflows defines a bounded timeout-minutes
+# so hung jobs cannot stall pull requests for GitHub's 360-minute default.
+name: ci-guards
+
+on:
+  workflow_call:
+    inputs:
+      max-timeout-minutes:
+        description: Maximum allowed timeout-minutes for PR workflow jobs
+        type: number
+        default: 60
+      workflows-dir:
+        description: Directory containing GitHub Actions workflow files
+        type: string
+        default: ".github/workflows"
+
+permissions:
+  contents: read
+
+jobs:
+  ci-guards:
+    name: ci-guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check workflow job timeouts
+        env:
+          MAX_TIMEOUT: ${{ inputs.max-timeout-minutes }}
+          WORKFLOWS_DIR: ${{ inputs.workflows-dir }}
+        run: |
+          python3 - <<'PY'
+          from __future__ import annotations
+          import os
+          import pathlib
+          import re
+          import sys
+
+          max_timeout = int(float(os.environ.get("MAX_TIMEOUT", "60")))
+          wf_dir = pathlib.Path(os.environ.get("WORKFLOWS_DIR", ".github/workflows"))
+
+          if not wf_dir.is_dir():
+              print(f"skip: {wf_dir} not found")
+              sys.exit(0)
+
+          try:
+              import yaml  # type: ignore
+          except ImportError:
+              yaml = None
+
+          def parse_with_fallback(text: str) -> tuple[bool, dict[str, dict[str, object]]]:
+              # Minimal indentation-aware parser when PyYAML is unavailable.
+              triggers_pr = bool(
+                  re.search(r"^\s*(pull_request|pull_request_target|workflow_call)\s*:", text, re.M)
+                  or re.search(r"^on:\s*\[[^\]]*(pull_request|workflow_call)", text, re.M)
+                  or re.search(r"^on:\s*(pull_request|pull_request_target|workflow_call)\b", text, re.M)
+              )
+              jobs: dict[str, dict[str, object]] = {}
+              in_jobs = False
+              job_indent = None
+              current_job = None
+              for raw in text.splitlines():
+                  stripped = raw.strip()
+                  if not stripped or stripped.startswith("#"):
+                      continue
+                  indent = len(raw) - len(raw.lstrip(" "))
+                  if indent == 0:
+                      in_jobs = stripped == "jobs:"
+                      current_job = None
+                      job_indent = None
+                      continue
+                  if not in_jobs:
+                      continue
+                  if job_indent is None:
+                      job_indent = indent
+                  if indent == job_indent and stripped.endswith(":"):
+                      current_job = stripped[:-1].strip()
+                      jobs[current_job] = {}
+                  elif current_job and indent > job_indent:
+                      m = re.match(r"^(runs-on|uses|timeout-minutes)\s*:\s*(.*)$", stripped)
+                      if m and m.group(1) not in jobs[current_job]:
+                          val = m.group(2).strip().strip('"').strip("'")
+                          jobs[current_job][m.group(1)] = val
+              return triggers_pr, jobs
+
+          def load_workflow(path: pathlib.Path) -> tuple[bool, dict[str, dict[str, object]]]:
+              text = path.read_text(encoding="utf-8")
+              if yaml is None:
+                  return parse_with_fallback(text)
+              doc = yaml.safe_load(text) or {}
+              if not isinstance(doc, dict):
+                  return False, {}
+              on_cfg = doc.get("on") if "on" in doc else doc.get(True)
+              pr_events = {"pull_request", "pull_request_target", "workflow_call"}
+              triggers_pr = False
+              if isinstance(on_cfg, str):
+                  triggers_pr = on_cfg in pr_events
+              elif isinstance(on_cfg, list):
+                  triggers_pr = any(str(e) in pr_events for e in on_cfg)
+              elif isinstance(on_cfg, dict):
+                  triggers_pr = any(str(k) in pr_events for k in on_cfg.keys())
+              jobs = doc.get("jobs") or {}
+              if not isinstance(jobs, dict):
+                  jobs = {}
+              return triggers_pr, {str(k): v for k, v in jobs.items() if isinstance(v, dict)}
+
+          files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+          errors: list[str] = []
+          checked_jobs = 0
+
+          for path in files:
+              triggers_pr, jobs = load_workflow(path)
+              if not triggers_pr:
+                  continue
+              for job_id, job in jobs.items():
+                  # Reusable workflow caller jobs (uses:) cannot set timeout-minutes in GitHub Actions.
+                  if "uses" in job and "runs-on" not in job:
+                      continue
+                  if "runs-on" not in job:
+                      continue
+                  checked_jobs += 1
+                  timeout = job.get("timeout-minutes")
+                  if timeout is None or str(timeout).strip() == "":
+                      errors.append(
+                          f"::error file={path}::Job '{job_id}' must set timeout-minutes "
+                          f"(<= {max_timeout}) to avoid the 360-minute default."
+                      )
+                      continue
+                  t_str = str(timeout).strip()
+                  if ("$" + "{{") in t_str:
+                      continue
+                  try:
+                      t_val = int(t_str)
+                  except ValueError:
+                      errors.append(
+                          f"::error file={path}::Job '{job_id}' has non-numeric timeout-minutes: {t_str}"
+                      )
+                      continue
+                  if t_val <= 0 or t_val > max_timeout:
+                      errors.append(
+                          f"::error file={path}::Job '{job_id}' timeout-minutes={t_val} "
+                          f"must be between 1 and {max_timeout}."
+                      )
+
+          if errors:
+              for err in errors:
+                  print(err)
+              sys.exit(1)
+
+          print(f"ci-guards passed ({checked_jobs} runner jobs checked across {len(files)} workflow files).")
+          PY

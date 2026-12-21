@@ -1,0 +1,25 @@
+# [[ project_name ]] — Architecture Map
+
+> Keep this file **under 50 lines**. It is a quick human map of module boundaries,
+> data flow, and owners. Put module-level invariants and traps in `<dir>/AGENTS.md`
+> (`keel module add <dir>`). Owned by this project; `keel update` never overwrites it.
+
+## Modules & Ownership
+
+| Module | Path | Responsibility | Owner | Local Guide |
+| --- | --- | --- | --- | --- |
+| <!-- core --> | <!-- `src/core` --> | <!-- domain rules & state --> | <!-- `@team` --> | <!-- `src/core/AGENTS.md` --> |
+
+## Primary Data Flow
+
+```text
+[Client / Trigger] -> [Entrypoint / API] -> [Domain Service] -> [Storage / External APIs]
+```
+
+- **Sync path**: <!-- request -> validation -> domain -> store -->
+- **Async / job path**: <!-- trigger -> queue / cron -> worker -->
+
+## Cross-Module Boundaries
+
+- Modules communicate through explicit interfaces; do not reach into another module's internal storage.
+- Breaking changes across module boundaries require review from every affected module owner.

@@ -1,7 +1,8 @@
 # Reusable workflows
 
-The generated `.github/workflows/keel.yml` calls these workflows, and you can
-call them directly from any repository without installing the template:
+The generated `.github/workflows/keel.yml` and `.github/workflows/release.yml`
+call these workflows, and you can call them directly from any repository
+without installing the template:
 
 ```yaml
 jobs:
@@ -23,6 +24,51 @@ jobs:
 Fails unless the title matches `type(scope)!: subject` with a subject of at
 most 72 characters. The title is passed through the environment, never
 interpolated into the script.
+
+## `pr-contract.yml`
+
+| Job | Runs on | Inputs |
+| --- | --- | --- |
+| `pr-contract` | pull requests only | `require-linked-issue` (`false`), `required-sections` (`What and why,Impact and risk`) |
+
+Checks that every required level-2 heading (`## ...`) is present and contains
+substantive content (not empty, HTML comments only, untouched template
+checkboxes, or placeholders like `N/A`, `None`, `TODO`). When
+`require-linked-issue: true`, also requires `Closes/Fixes/Resolves #<number>`
+or a full GitHub issue URL outside HTML comments. Uses Python3 stdlib only,
+with PR text passed through environment variables.
+
+## `ci-guards.yml`
+
+| Job | Inputs |
+| --- | --- |
+| `ci-guards` | `max-timeout-minutes` (`60`), `workflows-dir` (`.github/workflows`) |
+
+Inspects every PR-triggered or reusable workflow file and fails if any runner
+job (`runs-on:`) omits `timeout-minutes` or exceeds `max-timeout-minutes`,
+preventing hung jobs from stalling pull requests for GitHub's 360-minute
+default.
+
+## `ratchets.yml`
+
+| Job | Inputs |
+| --- | --- |
+| `ratchets` | `config` (`.keel/ratchets.yml`), `baseline` (`.keel/ratchet-baseline.txt`), `strict-prune` (`false`) |
+
+Runs `.keel/bin/keel ratchet check` with full git history so both regex rules
+(SQL string interpolation, bare stdout logging, test sleeps) and immutable
+historical SQL migration checks run against the pull request's base branch.
+
+## `post-deploy-verify.yml`
+
+| Job | Inputs |
+| --- | --- |
+| `verify` | `health-url` (`""`), `expect-status` (`"200"`), `expect-body` (`""`), `max-latency-ms` (`5000`), `timeout-seconds` (`10`), `retries` (`3`), `retry-interval-seconds` (`5`), `smoke-cmd` (`""`), `require-check` (`false`) |
+
+Runs a zero-dependency Python3 HTTP health probe (status code, response body
+substring, latency threshold, retries) and/or a custom smoke command. Used by
+the generated `.github/workflows/release.yml` to verify production before
+promoting a GitHub Release or automatically rolling back on failure.
 
 ## `secrets.yml`
 

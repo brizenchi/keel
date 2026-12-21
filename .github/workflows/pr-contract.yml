@@ -1,0 +1,128 @@
+# Reusable: validate pull request body structure and optional linked issue.
+# Standard: docs/standards/GIT_WORKFLOW.md
+name: pr-contract
+
+on:
+  workflow_call:
+    inputs:
+      require-linked-issue:
+        description: Require a closing keyword + issue number or GitHub issue URL in the PR body
+        type: boolean
+        default: false
+      required-sections:
+        description: Comma-separated level-2 headings (## ...) that must have substantive content
+        type: string
+        default: "What and why,Impact and risk"
+
+permissions:
+  contents: read
+
+jobs:
+  pr-contract:
+    name: pr-contract
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check PR body contract
+        env:
+          # Passed through env, never interpolated into the script.
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_ACTOR: ${{ github.actor }}
+          REQUIRE_LINKED_ISSUE: ${{ inputs.require-linked-issue }}
+          REQUIRED_SECTIONS: ${{ inputs.required-sections }}
+        run: |
+          python3 - <<'PY'
+          from __future__ import annotations
+          import os
+          import re
+          import sys
+
+          body = os.environ.get("PR_BODY") or ""
+          title = os.environ.get("PR_TITLE") or ""
+          actor = os.environ.get("PR_ACTOR") or ""
+          require_issue = os.environ.get("REQUIRE_LINKED_ISSUE", "false").lower() == "true"
+          required_sections = [
+              s.strip() for s in os.environ.get("REQUIRED_SECTIONS", "").split(",") if s.strip()
+          ]
+
+          if title.startswith('Revert "') or actor in ("dependabot[bot]", "renovate[bot]"):
+              print(f"skip: PR contract check bypassed for {actor or 'revert PR'}")
+              sys.exit(0)
+
+          placeholders = {
+              "n/a", "na", "none", "todo", "tbd", "wip", "nothing", "nil", "null", "-", ".", "..."
+          }
+
+          def strip_comments(text: str) -> str:
+              return re.sub(r"<!--.*?-->", "", text, flags=re.S)
+
+          def extract_sections(text: str) -> dict[str, str]:
+              sections: dict[str, list[str]] = {}
+              current: str | None = None
+              for line in text.splitlines():
+                  m = re.match(r"^##\s+(.+?)\s*$", line)
+                  if m:
+                      current = re.sub(r"\s+", " ", m.group(1)).strip().lower()
+                      sections.setdefault(current, [])
+                  elif current is not None:
+                      sections[current].append(line)
+              return {k: "\n".join(v) for k, v in sections.items()}
+
+          def substantive_text(raw: str) -> str:
+              cleaned = strip_comments(raw)
+              kept: list[str] = []
+              for line in cleaned.splitlines():
+                  s = line.strip()
+                  if not s:
+                      continue
+                  # Ignore untouched unchecked template checkboxes and bare subheadings / rules.
+                  if re.match(r"^[-*]\s*\[\s\]\s+", s):
+                      continue
+                  if re.match(r"^#{3,6}\s+", s) or re.match(r"^[-*_]{3,}$", s):
+                      continue
+                  kept.append(s)
+              return "\n".join(kept).strip()
+
+          errors: list[str] = []
+          sections = extract_sections(body)
+
+          for heading in required_sections:
+              key = re.sub(r"\s+", " ", heading).strip().lower()
+              if key not in sections:
+                  errors.append(f"Missing required PR section '## {heading}'.")
+                  continue
+              content = substantive_text(sections[key])
+              normalized = re.sub(r"\s+", " ", content).strip().lower()
+              alnum_count = sum(ch.isalnum() for ch in content)
+              if not content or normalized in placeholders or alnum_count < 3:
+                  errors.append(
+                      f"Section '## {heading}' must contain substantive details "
+                      f"(not empty, comments-only, unchecked template items, or '{normalized or 'blank'}')."
+                  )
+
+          if require_issue:
+              uncommented = strip_comments(body)
+              keyword_ref = re.search(
+                  r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
+                  r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+\b",
+                  uncommented,
+              )
+              issue_url = re.search(
+                  r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+\b",
+                  uncommented,
+              )
+              if not (keyword_ref or issue_url):
+                  errors.append(
+                      "PR body must reference an issue (e.g. 'Closes #123', 'Fixes #42', "
+                      "'Resolves #7', or a full GitHub issue URL)."
+                  )
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
+
+          print("PR contract passed.")
+          PY

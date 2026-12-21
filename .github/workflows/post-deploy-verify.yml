@@ -1,0 +1,144 @@
+# Reusable: post-deploy production verification (HTTP health probe + optional smoke command).
+# Zero external dependencies: uses Python3 standard library.
+name: post-deploy-verify
+
+on:
+  workflow_call:
+    inputs:
+      health-url:
+        description: HTTP(S) health endpoint URL to verify after deployment
+        type: string
+        default: ""
+      expect-status:
+        description: Comma-separated acceptable HTTP status codes
+        type: string
+        default: "200"
+      expect-body:
+        description: Optional substring that must appear in the HTTP response body
+        type: string
+        default: ""
+      max-latency-ms:
+        description: Maximum acceptable response latency in milliseconds
+        type: number
+        default: 5000
+      timeout-seconds:
+        description: Per-attempt HTTP request timeout in seconds
+        type: number
+        default: 10
+      retries:
+        description: Number of attempts before declaring verification failed
+        type: number
+        default: 3
+      retry-interval-seconds:
+        description: Seconds to wait between failed attempts
+        type: number
+        default: 5
+      smoke-cmd:
+        description: Optional custom shell command for post-deploy smoke verification
+        type: string
+        default: ""
+      require-check:
+        description: Fail when neither health-url nor smoke-cmd is configured
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository for smoke command
+        if: ${{ inputs.smoke-cmd != '' }}
+        uses: actions/checkout@v4
+
+      - name: Verify configuration
+        env:
+          HEALTH_URL: ${{ inputs.health-url }}
+          SMOKE_CMD: ${{ inputs.smoke-cmd }}
+          REQUIRE_CHECK: ${{ inputs.require-check }}
+        run: |
+          if [ -z "$HEALTH_URL" ] && [ -z "$SMOKE_CMD" ]; then
+            if [ "$REQUIRE_CHECK" = "true" ]; then
+              echo "::error::post-deploy-verify requires health-url or smoke-cmd (set POST_DEPLOY_HEALTH_URL or POST_DEPLOY_SMOKE_CMD)"
+              exit 1
+            fi
+            echo "::warning::No POST_DEPLOY_HEALTH_URL or POST_DEPLOY_SMOKE_CMD configured; skipping live verification"
+          fi
+
+      - name: HTTP health probe
+        if: ${{ inputs.health-url != '' }}
+        env:
+          HEALTH_URL: ${{ inputs.health-url }}
+          EXPECT_STATUS: ${{ inputs.expect-status }}
+          EXPECT_BODY: ${{ inputs.expect-body }}
+          MAX_LATENCY_MS: ${{ inputs.max-latency-ms }}
+          TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+          RETRIES: ${{ inputs.retries }}
+          RETRY_INTERVAL: ${{ inputs.retry-interval-seconds }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          url = os.environ["HEALTH_URL"].strip()
+          expected = {int(s.strip()) for s in os.environ.get("EXPECT_STATUS", "200").split(",") if s.strip()}
+          expect_body = os.environ.get("EXPECT_BODY", "")
+          max_latency_ms = float(os.environ.get("MAX_LATENCY_MS", "5000"))
+          timeout_s = float(os.environ.get("TIMEOUT_SECONDS", "10"))
+          retries = max(1, int(float(os.environ.get("RETRIES", "3"))))
+          interval = max(0.0, float(os.environ.get("RETRY_INTERVAL", "5")))
+
+          last_err = ""
+          for attempt in range(1, retries + 1):
+              start = time.monotonic()
+              status = None
+              body = ""
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "keel-post-deploy-verify/1"})
+                  with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                      status = resp.getcode()
+                      body = resp.read().decode("utf-8", errors="replace")
+              except urllib.error.HTTPError as exc:
+                  status = exc.code
+                  body = exc.read().decode("utf-8", errors="replace")
+              except Exception as exc:
+                  last_err = f"request error: {exc}"
+                  print(f"attempt {attempt}/{retries}: {last_err}")
+                  if attempt < retries:
+                      time.sleep(interval)
+                  continue
+
+              latency_ms = round((time.monotonic() - start) * 1000, 1)
+              reasons = []
+              if status not in expected:
+                  reasons.append(f"status {status} not in {sorted(expected)}")
+              if latency_ms > max_latency_ms:
+                  reasons.append(f"latency {latency_ms}ms > {max_latency_ms}ms")
+              if expect_body and expect_body not in body:
+                  reasons.append(f"response body missing {expect_body!r}")
+
+              if not reasons:
+                  print(f"OK {url} -> status={status} latency={latency_ms}ms (attempt {attempt}/{retries})")
+                  sys.exit(0)
+
+              last_err = "; ".join(reasons)
+              print(f"attempt {attempt}/{retries} failed: {last_err}")
+              if attempt < retries:
+                  time.sleep(interval)
+
+          print(f"::error::Post-deploy health check failed for {url}: {last_err}")
+          sys.exit(1)
+          PY
+
+      - name: Run smoke command
+        if: ${{ inputs.smoke-cmd != '' }}
+        env:
+          SMOKE_CMD: ${{ inputs.smoke-cmd }}
+        run: bash -euo pipefail -c "$SMOKE_CMD"

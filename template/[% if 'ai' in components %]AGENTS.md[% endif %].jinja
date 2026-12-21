@@ -1,10 +1,13 @@
 # AGENTS.md
 
 Rules for AI coding assistants (Codex, Claude Code, Cursor, …) working in
-[[ project_name ]]. Subdirectories may add their own `AGENTS.md`; the closest one wins
-on conflict. [% if 'docs' in components %]Full standards: `docs/standards/` — read the linked document before
-working in that area.
-Project architecture and commands: `docs/standards/PROJECT.md`.[% endif %]
+[[ project_name ]].
+
+Context hierarchy (read the smallest layer that answers your question):
+[% if 'docs' in components %]- **Human map**: `docs/ARCHITECTURE_MAP.md` (< 50 lines) — module boundaries, data flow, and owners.
+- **Project setup & commands**: `docs/standards/PROJECT.md`. Full standards: `docs/standards/`.
+[% endif %]- **Module facts**: `<dir>/AGENTS.md` (created with `keel module add <dir>`) — local boundaries,
+  invariants, and known traps. Subdirectory `AGENTS.md` files override this root file on conflict.
 
 The sections above "Project-specific rules" are maintained by keel
 (https://github.com/brizenchi/keel) and updated with `keel update`; edit the
@@ -29,9 +32,14 @@ project section freely.
   breaking schema changes. [% if 'docs' in components %]→ `docs/standards/DATABASE.md`[% endif %]
 - Check resource ownership on every read/write; return 404 for other users' resources.
   [% if 'docs' in components %]→ `docs/standards/SECURITY_STANDARD.md`[% endif %]
-[% endif %]- Add or update tests with every behaviour change; a bug fix starts with a failing test.
-  No network access in tests. [% if 'docs' in components %]→ `docs/standards/TESTING.md`[% endif %]
+[% endif %]- Test high-value invariants (parsing, auth/ownership boundaries, persistence & migrations,
+  concurrent state machines, critical-path E2E); avoid brittle mock-heavy tests for trivial
+  glue code. A bug fix starts with a failing test. No network access in tests. [% if 'docs' in components %]→ `docs/standards/TESTING.md`[% endif %]
 - Fake secrets in tests must look fake: `sk_test_not-a-real-key`, `whsec_not-a-real-secret`.
+[%- if 'ratchets' in components %]
+- Keep mechanical ratchets clean: run `keel ratchet check` when touching production code or tests;
+  never add entries to `.keel/ratchet-baseline.txt` by hand.
+[%- endif %]
 [%- if 'go' in languages %]
 
 ## Go
@@ -67,13 +75,12 @@ project section freely.
 
 Conventional Commits: `type(scope): subject` (≤ 72 chars) — types
 `feat fix perf refactor docs test build ci chore revert`. The PR title becomes the squash
-commit. [% if 'docs' in components %]→ `docs/standards/GIT_WORKFLOW.md`[% endif %]
+commit. [% if require_linked_issue %]Every PR body must reference an issue (`Closes #123` or a GitHub issue URL). [% endif %][% if 'docs' in components %]→ `docs/standards/GIT_WORKFLOW.md`[% endif %]
 
 ## Before finishing
 
-Run the checks for the parts you changed[% if 'pr-template' in components %] (listed in
-`.github/pull_request_template.md`)[% endif %] and report failures as they are; never claim
-success without running them.
+Run **only the checks relevant to the module or files you changed** locally (leave the full
+cross-repo matrix to CI)[% if 'pr-template' in components %] — see `.github/pull_request_template.md`[% endif %] — and report failures as they are; never claim success without running them.
 
 ## Project-specific rules
 

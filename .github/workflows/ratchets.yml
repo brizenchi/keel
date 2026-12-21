@@ -1,0 +1,58 @@
+# Reusable: run mechanical per-rule checks against the monotonic ratchet baseline.
+# Fails on any new violation; never lets technical debt grow.
+name: ratchets
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path to ratchet rules configuration
+        type: string
+        default: ".keel/ratchets.yml"
+      baseline:
+        description: Path to ratchet baseline file
+        type: string
+        default: ".keel/ratchet-baseline.txt"
+      strict-prune:
+        description: Fail when the baseline contains fixed entries that can be pruned
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ratchets:
+    name: ratchets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run ratchet checks
+        env:
+          CONFIG: ${{ inputs.config }}
+          BASELINE: ${{ inputs.baseline }}
+          STRICT_PRUNE: ${{ inputs.strict-prune }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ ! -f "$CONFIG" ]; then
+            echo "skip: $CONFIG not found"
+            exit 0
+          fi
+          args=(--config "$CONFIG" --baseline "$BASELINE")
+          if [ "$STRICT_PRUNE" = "true" ]; then
+            args+=(--strict-prune)
+          fi
+          if [ -n "$BASE_REF" ] && git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
+            args+=(--base "origin/$BASE_REF")
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            args+=(--base "HEAD~1")
+          fi
+          if [ -x .keel/bin/keel ]; then
+            bash .keel/bin/keel ratchet check "${args[@]}"
+          else
+            echo "::error::.keel/bin/keel not found; install keel or enable ratchets via keel enable ratchets"
+            exit 1
+          fi

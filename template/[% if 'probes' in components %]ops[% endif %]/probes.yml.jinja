@@ -1,0 +1,51 @@
+# Declarative synthetic probes and third-party vendor health checks.
+# Owned by this project (`keel update` never overwrites it).
+# Local check:  keel probe run --dry-run
+# Scheduled CI: .github/workflows/probes.yml
+version: 1
+
+alert_format: [[ alert_provider ]]   # feishu | slack | webhook
+repeat_alert_minutes: 60             # re-notify ongoing outages at most once per hour
+
+# Map logical alert routes to environment variable / GitHub Secret names.
+# Unconfigured secrets are skipped gracefully.
+routing:
+  p0_prod: ALERT_WEBHOOK_P0_PROD
+  release_git: ALERT_WEBHOOK_RELEASE_GIT
+  data_pipeline: ALERT_WEBHOOK_DATA_PIPELINE
+  db_errors: ALERT_WEBHOOK_DB_ERRORS
+  ext_api: ALERT_WEBHOOK_EXT_API
+  # Optional low-priority heartbeat channel (never send OK heartbeats to p0_prod):
+  heartbeat: ALERT_WEBHOOK_HEARTBEAT
+
+endpoints:
+  # Example own-domain endpoint probe:
+  # - name: api-health
+  #   url: https://api.example.com/healthz
+  #   method: GET
+  #   expect_status: [200]
+  #   timeout_ms: 5000
+  #   expect_body: '"status":"ok"'
+  #   severity: P0
+  #   route: p0_prod
+  []
+
+vendors:
+  # Examples for third-party service status / health endpoints:
+  # - name: supabase-status
+  #   url: https://status.supabase.com/api/v2/status.json
+  #   method: GET
+  #   expect_status: [200]
+  #   timeout_ms: 5000
+  #   expect_body: '"indicator":"none"'
+  #   severity: P2
+  #   route: ext_api
+  # - name: pinecone-status
+  #   url: https://status.pinecone.io/api/v2/status.json
+  #   method: GET
+  #   expect_status: [200]
+  #   timeout_ms: 5000
+  #   expect_body: '"indicator":"none"'
+  #   severity: P2
+  #   route: ext_api
+  []

@@ -1,14 +1,27 @@
 # Testing
 
+## High-value invariants (what to test first)
+
+Invest test effort where regressions hurt most, rather than chasing artificial line coverage:
+
+- **Parsing, serialisation and validation**: malformed inputs, boundary values, schema evolution.
+- **Permissions and ownership boundaries**: unauthorised users, cross-tenant access, role checks.
+- **Persistence and migrations**: round-trip queries, transactions, constraints, rollback safety.
+- **Concurrent state machines and idempotency**: retries, duplicate requests, race conditions (`go test -race`).
+- **Critical-path E2E**: a small set of real user journeys that prove boundaries work together.
+
+Avoid brittle tests that mirror internal implementation details, mock every collaborator, or
+assert trivial glue code.
+
 ## Layers
 
 | Kind | Scope | Notes |
 | --- | --- | --- |
-| Unit | pure logic: business rules, calculations, validation, mapping | the most numerous and the fastest; no network, no database |
-| Data access | SQL, ORM behaviour | in-memory database or test containers |
-| API | routing, authentication, validation, response shape, status codes | start the HTTP handler in-process |
+| Unit | pure logic: parsing, business rules, calculations, validation, state transitions | fast and deterministic; no network, no database |
+| Data access | SQL, ORM behaviour, migrations | in-memory database or test containers |
+| API | routing, authentication, ownership, validation, response shape, status codes | start the HTTP handler in-process |
 | External service adapters | calls to third-party APIs, parsing responses | a local fake server instead of the real service |
-| End-to-end / release acceptance | critical user journeys | few; a manual checklist or scripts |
+| End-to-end / release acceptance | critical user journeys | few; fast smoke checks or scripts |
 
 Keep logic out of HTTP and database code where possible, so unit tests can cover it.
 
@@ -41,9 +54,11 @@ Keep logic out of HTTP and database code where possible, so unit tests can cover
 
 ## Running them
 
+**Locally, run only the checks for the module or files you changed** to keep iteration fast;
+leave the full cross-repository matrix to CI.
 [%- if 'go' in languages %]
 
-Go:
+Go (narrow to the changed package, e.g. `./internal/billing/...`):
 
 ```bash
 gofmt -s -l . && go vet ./... && go test -race ./...
@@ -51,7 +66,7 @@ gofmt -s -l . && go vet ./... && go test -race ./...
 [%- endif %]
 [%- if 'node' in languages %]
 
-Node (in the project directory):
+Node (in the changed project directory):
 
 ```bash
 npm run lint && npm test && npm run build    # or pnpm / yarn
@@ -59,7 +74,7 @@ npm run lint && npm test && npm run build    # or pnpm / yarn
 [%- endif %]
 [%- if 'python' in languages %]
 
-Python (in the project directory):
+Python (in the changed project directory):
 
 ```bash
 uvx ruff check . && uvx ruff format --check . && uv run pytest
@@ -72,4 +87,4 @@ The matching CI checks are listed in [CI_QUALITY.md](./CI_QUALITY.md#what-ci-run
 
 - Shared libraries and core business modules: at least **70%**, and pull requests do not lower it.
 - Application code: cover the critical paths; no fixed percentage.
-- Coverage is a signal; what matters is whether the important branches are tested.
+- Coverage is a signal; what matters is whether the important invariants and branches are tested.

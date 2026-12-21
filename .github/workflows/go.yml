@@ -38,6 +38,7 @@ jobs:
   check:
     name: check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -68,6 +69,7 @@ jobs:
     name: lint
     if: inputs.lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -104,6 +106,7 @@ jobs:
   vuln:
     name: vuln
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     continue-on-error: ${{ !inputs.vuln-blocking }}
     defaults:
       run:
