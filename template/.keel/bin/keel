@@ -2278,7 +2278,9 @@ cmd_status() {
 
   echo; echo "${B}Local${N}"
   if component_on "$enabled" hooks; then
-    if [ -f .git/hooks/pre-commit ] && grep -q lefthook .git/hooks/pre-commit; then ok "git hooks installed"
+    # --git-path honours worktrees (.git is a file) and core.hooksPath.
+    local hook; hook=$(git rev-parse --git-path hooks/pre-commit)
+    if [ -f "$hook" ] && grep -q lefthook "$hook"; then ok "git hooks installed"
     else warn "git hooks not installed — run: keel hooks"; fi
   fi
   if has gitleaks; then ok "gitleaks available"; else warn "gitleaks not installed (the local secret scan is skipped)"; fi
@@ -2580,6 +2582,9 @@ JSON
 main() {
   local cmd=${1:-help}
   [ $# -gt 0 ] && shift
+  # `keel <command> --help` shows the usage instead of reaching the command,
+  # where the flag would be rejected (or, for update, taken as a REF).
+  case "${1:-}" in -h|--help) cmd=help ;; esac
   case "$cmd" in
     init) cmd_init "$@" ;;
     sync) cmd_sync "$@" ;;

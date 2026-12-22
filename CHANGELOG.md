@@ -36,6 +36,13 @@ reusable-workflow inputs are the public API.
   - Single `verify` aggregate gate (`aggregate_gate: true`), draft PR skipping (`skip_draft: true`), and reusable `.github/workflows/ci-guards.yml` workflow timeout checks.
   - Opt-in `release` component (`.github/workflows/release.yml` + `.github/workflows/post-deploy-verify.yml`) and `probes` component (`.github/workflows/probes.yml` reading `probes:` from `keel.yml`).
 
+### Fixed
+
+- `keel <command> --help` now prints the usage. Before, the flag was rejected
+  as an unknown option, and `keel update --help` passed it to Copier as a REF.
+- `keel status` reported git hooks as missing in a linked worktree or when
+  `core.hooksPath` is set. It now asks git where the `pre-commit` hook lives.
+
 ## [2.1.2] — 2026-10-08
 
 ### Fixed
