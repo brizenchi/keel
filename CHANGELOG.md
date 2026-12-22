@@ -27,6 +27,19 @@ reusable-workflow inputs are the public API.
 - Controlled production releases & post-deploy verification:
   - Opt-in `release` component generating `.github/workflows/release.yml` (`workflow_dispatch` with `rc`/`patch`/`minor`/`major`, `ref`, `dry_run`, serial concurrency lock, monotonic semver check, post-deploy verification, automatic rollback and P0 alert on failure).
   - Reusable `.github/workflows/post-deploy-verify.yml` (HTTP health probe + optional smoke command).
+- Extensible custom GitHub Actions (`custom_actions` + `keel action`):
+  - New `custom_actions` answer (`{name, run? | uses?, working_directory?, paths?, required?, timeout?}`) rendered directly into `.github/workflows/keel.yml` and wired into `verify` (or `.keel/required-checks.txt` when `ci_aggregate_gate: false`).
+  - New `keel action list | add | remove` CLI commands (plus `keel add/remove custom_actions`).
+- Executable architecture boundaries (`architecture` component + `keel arch`):
+  - New `architecture` component generating project-owned `.keel/architecture.yml` and `.keel/architecture-baseline.txt`, plus reusable `.github/workflows/architecture.yml` wired into `keel.yml` / `verify`.
+  - Zero-dependency Python3 static import extractor supporting Go, TypeScript/JS, and Python with monotonic baseline support (`keel arch list | check | init | prune | add-rule`).
+- Extensible constraints engine (`ratchets` + `keel rule`):
+  - Extended `.keel/ratchets.yml` engine to support four rule types: `pattern` (`regex`), `path-immutable` (`git-diff-immutable`), `co-change` (coupled PR file updates), and `root-guard` (repository root entry allowlist).
+  - New `keel rule list | add | enable | disable | remove` CLI commands.
+- Reliable notification layer (`notify.yml` + `keel notify test`):
+  - New reusable `.github/workflows/notify.yml` with exponential backoff retries (network, 5xx, 429), strict Feishu JSON receipt verification (`code == 0` or `StatusCode == 0`), optional Feishu HMAC-SHA256 signing (`FEISHU_SIGN_SECRET`), `ALERT_WEBHOOK_FALLBACK` failover, and GitHub Step Summary receipts.
+  - Unified across `release.yml`, `probes.yml` / `keel probe run`, and default-branch CI failure alerts in `keel.yml`.
+  - New `keel notify test [--route ...] [--provider ...] [--dry-run]` CLI command.
 - Pure GitHub Actions synthetic probes & vendor health checks:
   - Opt-in `probes` component generating project-owned `ops/probes.yml` and `.github/workflows/probes.yml` with GitHub Actions Cache state-transition alerting (`OK -> FAIL` immediate, `FAIL -> OK` recovery, ongoing hourly) and 5 standard alert route slots (`p0_prod`, `release_git`, `data_pipeline`, `db_errors`, `ext_api`) plus optional `heartbeat`.
   - `alert_provider` option (`feishu` | `slack` | `webhook`, default `feishu`) and `keel probe run [--config FILE] [--state FILE] [--dry-run] [--heartbeat]` CLI command.

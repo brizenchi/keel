@@ -48,7 +48,13 @@ Do not skip hooks with `git commit --no-verify`[% if 'ai' in components %]; the 
 | `secrets / gitleaks` | scans the full Git history for secrets |
 [%- endif %]
 [%- if 'ratchets' in components %]
-| `ratchets / ratchets` | mechanical per-rule checks against `.keel/ratchet-baseline.txt` (debt only goes down) |
+| `ratchets / ratchets` | extensible constraints (`pattern`, `path-immutable`, `co-change`, `root-guard`) against `.keel/ratchet-baseline.txt` |
+[%- endif %]
+[%- if 'architecture' in components %]
+| `architecture / architecture` | executable module import boundary rules from `.keel/architecture.yml` |
+[%- endif %]
+[%- if custom_actions | default([]) %]
+| `action-*` | project-defined custom GitHub Actions configured via `keel action add` |
 [%- endif %]
 [%- if 'ci' in components %]
 | `ci-guards / ci-guards` | verifies every PR workflow runner job defines a bounded `timeout-minutes` |

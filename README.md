@@ -37,26 +37,29 @@ $ keel init
 
 ## Why keel
 
-- **Choose, don't inherit.** Nineteen independent components (`release` and
+- **Choose, don't inherit.** Twenty independent components (`release` and
   `probes` are opt-in). Untick one and its files are never written; disable it
   later and they are removed.
 - **Yours to edit.** Generated files are ordinary files. `keel update` performs
   a three-way merge, so local edits survive upgrades and real conflicts are
   shown like a Git merge. Project-owned files (`PROJECT.md`, `ARCHITECTURE_MAP.md`,
-  `CODEOWNERS`, `.keel/ratchet-baseline.txt`, `ops/probes.yml`, `<dir>/AGENTS.md`)
+  `CODEOWNERS`, `.keel/ratchet-baseline.txt`, `.keel/architecture.yml`,
+  `.keel/architecture-baseline.txt`, `ops/probes.yml`, `<dir>/AGENTS.md`)
   are never overwritten.
-- **CI is the gate, not your laptop.** Checks run in GitHub Actions through
-  versioned [reusable workflows](docs/workflows.md). A single `verify` aggregate
-  gate locks one check in your GitHub ruleset, draft PRs skip expensive jobs,
-  and CI meta-guards prevent runaway 360-minute jobs.
-- **Mechanical ratchets, not giant prompts.** Per-rule checks catch SQL string
-  interpolation, edited historical migrations, bare stdout prints, and flaky
-  test sleeps against a monotonic baseline (`keel ratchet init | check | prune`)
-  so legacy repos adopt immediately and debt only goes down.
-- **Git & GitHub native operations.** Controlled `workflow_dispatch` releases
-  with post-deploy verification and automatic rollback (`keel enable release`),
-  plus scheduled synthetic endpoint & vendor probes with Feishu/Slack/webhook
-  routing (`keel enable probes`) — no external SaaS required.
+- **Extensible GitHub CI & custom actions.** Checks run in GitHub Actions through
+  versioned [reusable workflows](docs/workflows.md). Add custom inline or reusable
+  actions via `keel action add`, lock a single `verify` aggregate gate in your
+  GitHub ruleset, skip expensive checks on draft PRs, and alert automatically on
+  default-branch failures.
+- **Architecture-as-Code & extensible constraints.** Enforce Go / TS / Python
+  module import boundaries (`keel arch`) and multi-type constraints (`pattern`,
+  `path-immutable`, `co-change`, `root-guard` via `keel rule` + `keel ratchet`)
+  against monotonic baselines so legacy repos adopt immediately and debt only goes down.
+- **Reliable notifications & GitHub-native ops.** Unified delivery layer (`notify.yml`
+  and `keel notify test`) with exponential backoff retries, strict Feishu JSON receipt
+  checks (`code == 0`), optional HMAC-SHA256 signing, and fallback failover — powering
+  default-branch CI failure alerts, controlled releases (`keel enable release`), and
+  scheduled synthetic probes (`keel enable probes`).
 - **Go, Node / TypeScript, Python**, including monorepos with several modules.
 
 ## Install
@@ -100,9 +103,12 @@ keel init --defaults -- \
 | Turn components on or off | `keel enable release probes` · `keel disable dependabot` |
 | Change an answer | `keel set require_linked_issue=true alert_provider=slack` |
 | Add a module to check in CI | `keel add go_modules dir=services/api` |
+| Add a custom GitHub Action to CI | `keel action add e2e --run 'npm run e2e' --paths 'web/**'` |
+| Enforce module import boundaries | `keel arch add-rule api-no-db --from 'api/**' --forbid '*/db*' --message '...'` · `keel arch check` |
+| Manage constraints (`pattern`, `co-change`, `root-guard`) | `keel rule list` · `keel rule add ...` · `keel ratchet check` |
+| Test notification delivery end-to-end | `keel notify test --route p0_prod --dry-run` |
 | Scaffold a module-level `AGENTS.md` | `keel module add services/api --owner @team --summary "HTTP API"` |
 | List module guides | `keel module list` |
-| Run / tighten mechanical ratchets | `keel ratchet check` · `keel ratchet prune` |
 | Validate `ops/probes.yml` & preview alerts | `keel probe run --dry-run` |
 | Re-answer everything interactively | `keel config` |
 | Upgrade to the latest release | `keel update` |
@@ -121,7 +127,8 @@ and ends by listing the changed files, so each change is one reviewable diff.
 | `commit-lint` | Conventional Commits check of PR titles | GitHub Actions |
 | `pr-contract` | Required PR body sections + optional linked-issue check (`require_linked_issue`) | GitHub Actions |
 | `secrets` | `.gitleaks.toml` + full-history scan | GitHub Actions, local hook |
-| `ratchets` | `.keel/ratchets.yml` + `.keel/ratchet-baseline.txt` — SQL, logging, flaky-sleep checks | GitHub Actions, CLI |
+| `ratchets` | `.keel/ratchets.yml` + `.keel/ratchet-baseline.txt` — `pattern`, `path-immutable`, `co-change`, `root-guard` constraints | GitHub Actions, CLI |
+| `architecture` | `.keel/architecture.yml` + `.keel/architecture-baseline.txt` — executable Go / TS / Python import boundary rules | GitHub Actions, CLI |
 | `hooks` | `lefthook.yml` — secret scan and formatters on commit | git |
 | `github` | `.keel/required-checks.txt` for `keel github` (1 check `verify` by default) | GitHub ruleset |
 | `pr-template`, `issue-templates`, `codeowners`, `dependabot`, `security-policy`, `editorconfig`, `gitignore` | PR template, structured issue forms, CODEOWNERS, Dependabot, security policy, editor/git defaults | GitHub |

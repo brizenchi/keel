@@ -51,6 +51,8 @@ jobs:
           ALERT_WEBHOOK_DB_ERRORS: ${{ secrets.ALERT_WEBHOOK_DB_ERRORS }}
           ALERT_WEBHOOK_EXT_API: ${{ secrets.ALERT_WEBHOOK_EXT_API }}
           ALERT_WEBHOOK_HEARTBEAT: ${{ secrets.ALERT_WEBHOOK_HEARTBEAT }}
+          ALERT_WEBHOOK_FALLBACK: ${{ secrets.ALERT_WEBHOOK_FALLBACK }}
+          FEISHU_SIGN_SECRET: ${{ secrets.FEISHU_SIGN_SECRET }}
         run: |
           args=(--config ops/probes.yml --state .keel/probe-state.json)
           if [ "$DRY_RUN" = "true" ]; then

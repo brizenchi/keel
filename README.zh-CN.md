@@ -34,12 +34,12 @@ $ keel init
 
 ## 特点
 
-- **自己选，不强加**：19 个相互独立的组件（`release`、`probes` 默认关闭，随时 `keel enable` 开启）。不勾选就不生成，之后关掉会自动清理。
-- **文件归你**：生成的都是普通文件。`keel update` 会做三方合并，升级时保留你的修改。`PROJECT.md`、`ARCHITECTURE_MAP.md`、`CODEOWNERS`、`.keel/ratchet-baseline.txt`、`ops/probes.yml` 以及 `<dir>/AGENTS.md` 等项目自有文件不会被覆盖。
-- **分层 AI 上下文**：`docs/ARCHITECTURE_MAP.md`（< 50 行）给人快速看边界与负责人；`keel module add <dir>` 在子目录生成模块级 `AGENTS.md`（固定三段：边界归属 / 不可破坏的不变量 / 踩过的坑）。
-- **单门禁 CI + Draft 跳过 + Meta-Guards**：默认开启 `ci_aggregate_gate`，GitHub Ruleset 只需锁 **1 个 `verify` 检查**，以后增删语言/组件不用反复改分支规则；Draft PR 自动跳过昂贵构建与测试；`ci-guards` 自动拦截未设 `timeout-minutes` 的 PR 任务。
-- **逐条机检 + 只减不增棘轮**：内置 SQL 拼接、禁止篡改历史 SQL migration、裸打印、测试裸 sleep 检查；老仓库执行 `keel ratchet init` 一键记录存量基线，此后**新增违规立即红灯**，修掉旧债后用 `keel ratchet prune` 持续收紧。
-- **零外部 SaaS 的发版与拨测闭环**：`release` 组件提供串行受控发版、单调版本号校验、生产后置健康验收与失败自动回滚/P0 告警；`probes` 组件用 `ops/probes.yml` + GitHub Actions Cache 实现状态跳变告警（OK→FAIL 立即报、FAIL→OK 发恢复、持续故障按小时重报），原生支持飞书/Slack/通用 Webhook 分群路由。
+- **自己选，不强加**：20 个相互独立的组件（`release`、`probes` 默认关闭，随时 `keel enable` 开启）。不勾选就不生成，之后关掉会自动清理。
+- **文件归你**：生成的都是普通文件。`keel update` 会做三方合并，升级时保留你的修改。`PROJECT.md`、`ARCHITECTURE_MAP.md`、`CODEOWNERS`、`.keel/ratchet-baseline.txt`、`.keel/architecture.yml`、`.keel/architecture-baseline.txt`、`ops/probes.yml` 以及 `<dir>/AGENTS.md` 等项目自有文件不会被覆盖。
+- **可扩展 Custom Actions + 单门禁 CI**：通过 `keel action add` 随时挂载自定义内联命令或可复用 workflow（支持路径过滤、超时、必选/可选）并自动接入单一 `verify` 聚合门禁；Draft PR 自动跳过昂贵检查；`ci-guards` 自动拦截未设 `timeout-minutes` 的 PR 任务；`main` 分支 CI 失败自动发 P0 告警。
+- **可执行架构边界（Architecture-as-Code）**：`architecture` 组件通过 `.keel/architecture.yml` + `keel arch` 静态校验 Go / TS / Python 越界 import，支持棘轮基线做到老项目零痛点接入、只拦新增越界依赖。
+- **可扩展约束引擎**：`.keel/ratchets.yml` 支持 `pattern`（代码反模式）、`path-immutable`（历史 migration 禁改）、`co-change`（联动变更）和 `root-guard`（仓库根目录白名单）四类约束，用 `keel rule` 命令随时增删开关。
+- **可靠通知底座（不丢、不静默失败、不刷屏）**：`.github/workflows/notify.yml` 与 `keel notify test` 提供指数退避重试、飞书响应 JSON 严校（`code == 0` / `StatusCode == 0`）、可选飞书 HMAC-SHA256 加签与 `ALERT_WEBHOOK_FALLBACK` 备用通道兜底，统一贯通 `main` 失败告警、`release` 发版/回滚告警与 `probes` 定时拨测。
 - **支持 Go、Node / TypeScript、Python**，也支持包含多个模块的 monorepo。
 
 ## 安装
@@ -74,9 +74,11 @@ git add -A && git commit -m "chore: install keel"
 | 开关组件 | `keel enable release probes` · `keel disable dependabot` |
 | 修改某个配置 | `keel set require_linked_issue=true alert_provider=feishu` |
 | 新增要检查的模块 | `keel add go_modules dir=services/api` |
+| 挂入 / 管理自定义 GitHub Action | `keel action add e2e --run 'npm run e2e' --paths 'web/**'` · `keel action list` |
+| 校验 / 新增可执行架构边界 | `keel arch add-rule api-no-db --from 'api/**' --forbid '*/db*' --message '...'` · `keel arch check` |
+| 管理多类型代码约束（`pattern` / `co-change` / `root-guard`） | `keel rule list` · `keel rule add ...` · `keel ratchet check` |
+| 端到端自测飞书/Slack 通知链路 | `keel notify test --route p0_prod --dry-run` |
 | 为子模块生成模块级 `AGENTS.md` | `keel module add services/api --owner @team --summary "API 服务"` |
-| 列出所有模块级 `AGENTS.md` | `keel module list` |
-| 运行 / 收紧棘轮检查 | `keel ratchet check` · `keel ratchet prune` |
 | 本地校验拨测配置并预览飞书/Slack 告警 | `keel probe run --dry-run` |
 | 交互式重新回答所有问题 | `keel config` |
 | 升级到最新版本 | `keel update` |

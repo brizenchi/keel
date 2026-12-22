@@ -15,6 +15,7 @@ not by editing the file, which also records the installed version.
 | `go_modules` | list | `[{dir: "."}]` | `{dir, packages?, lint?, lint_version?}` |
 | `node_projects` | list | `[{dir: "."}]` | `{dir, scripts?, node_version?, package_manager?}` |
 | `python_projects` | list | `[{dir: "."}]` | `{dir, python_version?, test_command?}` |
+| `custom_actions` | list | `[]` | `{name, run? \| uses?, working_directory?, paths?, required?, timeout?}` wired into `keel.yml` and `verify` |
 | `codeowners` | string | `@<owner>` | Default owners in `CODEOWNERS` |
 | `commit_scopes` | list | `[]` | Suggested scopes shown in the Git workflow document |
 | `require_linked_issue` | bool | `false` | Require PR bodies to link an issue (`Closes #N` or issue URL) in `pr-contract` and Claude Code `guard.sh` |
@@ -22,7 +23,7 @@ not by editing the file, which also records the installed version.
 | `ci_caller_job` | string | `keel` | Job id that calls `keel.yml` in reusable mode |
 | `ci_aggregate_gate` | bool | `true` | Aggregate all enabled CI checks into a single `verify` job so `.keel/required-checks.txt` only locks 1 check (`verify` or `<caller> / verify`); set `false` for individual per-job checks |
 | `ci_skip_draft` | bool | `true` | Skip expensive build, test, secret-scan and ratchet jobs on draft PRs until marked ready for review |
-| `alert_provider` | `feishu` \| `slack` \| `webhook` | `feishu` | Alert webhook payload format used by `release` and `probes` |
+| `alert_provider` | `feishu` \| `slack` \| `webhook` | `feishu` | Alert webhook payload format used by default-branch CI failure alerts, `release`, and `probes` |
 
 ## Per-module options
 
@@ -51,6 +52,20 @@ not by editing the file, which also records the installed version.
 | `dir` | — | Project directory |
 | `python_version` | `3.12` | |
 | `test_command` | auto | Default runs `pytest` when tests exist |
+
+### Custom actions (`custom_actions`)
+
+Manage entries with `keel action add/list/remove` or `keel add/remove custom_actions`.
+
+| Key | Default | |
+| --- | --- | --- |
+| `name` | — | Slug identifier (rendered as job `action-<name>`) |
+| `run` | — | Inline shell command (mutually exclusive with `uses`) |
+| `uses` | — | Reusable workflow reference, e.g. `./.github/workflows/e2e.yml` |
+| `working_directory` | `.` | Working directory for `run` |
+| `paths` | `[]` | Optional glob list; skips safely when no changed file matches (does not block `verify`) |
+| `required` | `true` | When `true`, included in `verify` (and `.keel/required-checks.txt` when `ci_aggregate_gate: false`); when `false`, reports status without blocking merge |
+| `timeout` | `15` | `timeout-minutes` for `run` jobs (satisfies `ci-guards`) |
 
 ## CI modes & gate options
 

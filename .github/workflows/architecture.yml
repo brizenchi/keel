@@ -1,0 +1,57 @@
+# Reusable: executable architecture boundary checks (Architecture-as-Code).
+# Statically checks Go, TypeScript/JavaScript, and Python imports against
+# .keel/architecture.yml and optional monotonic .keel/architecture-baseline.txt.
+name: architecture
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path to architecture boundary rules configuration
+        type: string
+        default: ".keel/architecture.yml"
+      baseline:
+        description: Path to architecture baseline file
+        type: string
+        default: ".keel/architecture-baseline.txt"
+      strict-prune:
+        description: Fail when the baseline contains fixed entries that can be pruned
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    name: architecture
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check architecture boundaries
+        env:
+          CONFIG: ${{ inputs.config }}
+          BASELINE: ${{ inputs.baseline }}
+          STRICT_PRUNE: ${{ inputs.strict-prune }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ ! -f "$CONFIG" ]; then
+            echo "skip: $CONFIG not found"
+            exit 0
+          fi
+          args=(--config "$CONFIG" --baseline "$BASELINE")
+          if [ "$STRICT_PRUNE" = "true" ]; then
+            args+=(--strict-prune)
+          fi
+          if [ -n "$BASE_REF" ] && git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
+            args+=(--base "origin/$BASE_REF")
+          fi
+          if [ -x .keel/bin/keel ]; then
+            bash .keel/bin/keel arch check "${args[@]}"
+          else
+            echo "::error::.keel/bin/keel not found; install keel or enable architecture via keel enable architecture"
+            exit 1
+          fi

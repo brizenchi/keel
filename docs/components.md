@@ -13,7 +13,8 @@ generates them again.
 | `commit-lint` | `commits` job in `keel.yml` | on | Checks the PR title (the squash commit message). |
 | `pr-contract` | `pr-contract` job in `keel.yml` | on | Validates required PR body sections (`What and why`, `Impact and risk`) are substantively filled in; optionally requires a linked issue (`require_linked_issue: true`). |
 | `secrets` | `.gitleaks.toml`, `secrets` job in `keel.yml`, gitleaks step in `lefthook.yml` | on | Add historical false positives to `.gitleaksignore`. |
-| `ratchets` | `.keel/ratchets.yml`, `.keel/ratchet-baseline.txt`, `ratchets` job in `keel.yml` | on | Mechanical per-rule checks (SQL safety, structured logging, flaky test sleeps) with a monotonic debt baseline (`keel ratchet init \| check \| prune`). `.keel/ratchet-baseline.txt` is project-owned. |
+| `ratchets` | `.keel/ratchets.yml`, `.keel/ratchet-baseline.txt`, `ratchets` job in `keel.yml` | on | Extensible constraints engine (`pattern`, `path-immutable`, `co-change`, `root-guard`) with monotonic debt baseline (`keel ratchet init \| check \| prune` and `keel rule`). `.keel/ratchet-baseline.txt` is project-owned. |
+| `architecture` | `.keel/architecture.yml`, `.keel/architecture-baseline.txt`, `architecture` job in `keel.yml` | on | Executable Architecture-as-Code static import boundary rules across Go, TypeScript/JS, and Python (`keel arch`). Both files are project-owned. |
 | `hooks` | `lefthook.yml` | on | Pre-commit only: gitleaks (with `secrets`), gofmt (Go), ruff format (Python). Install with `keel hooks`. |
 | `github` | `.keel/required-checks.txt` | on | Read by `keel github`. With `ci_aggregate_gate: true` (default) locks a single `verify` check; append your own check names. |
 | `pr-template` | `.github/pull_request_template.md` | on | Structured PR sections (`What and why`, `How it was verified`, `Impact and risk`, `Checklist`) tailored per language. |
@@ -35,5 +36,6 @@ edit by hand; use the CLI) and `.keel/bin/keel`.
 Your source code, your own workflows, and anything not listed above. The files
 marked *project-owned* (`PROJECT.md`, `ARCHITECTURE_MAP.md`, `CODEOWNERS`,
 `SECURITY.md`, `CLAUDE.md`, `.gitignore`, `.keel/ratchet-baseline.txt`,
+`.keel/architecture.yml`, `.keel/architecture-baseline.txt`,
 `ops/probes.yml`, and any `<dir>/AGENTS.md` created with `keel module add`) are
 written once and then left alone by `keel update`.

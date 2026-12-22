@@ -55,9 +55,31 @@ default.
 | --- | --- |
 | `ratchets` | `config` (`.keel/ratchets.yml`), `baseline` (`.keel/ratchet-baseline.txt`), `strict-prune` (`false`) |
 
-Runs `.keel/bin/keel ratchet check` with full git history so both regex rules
-(SQL string interpolation, bare stdout logging, test sleeps) and immutable
-historical SQL migration checks run against the pull request's base branch.
+Runs `.keel/bin/keel ratchet check` with full git history so `pattern`,
+`path-immutable`, `co-change`, and `root-guard` rules run against the pull
+request's base branch.
+
+## `architecture.yml`
+
+| Job | Inputs |
+| --- | --- |
+| `architecture` | `config` (`.keel/architecture.yml`), `baseline` (`.keel/architecture-baseline.txt`), `strict-prune` (`false`) |
+
+Runs `.keel/bin/keel arch check` to statically enforce Go, TypeScript/JS, and
+Python module import boundaries with optional monotonic baseline support.
+
+## `notify.yml`
+
+| Job | Inputs | Secrets |
+| --- | --- | --- |
+| `notify` | `provider` (`feishu` \| `slack` \| `webhook`), `title`, `message`, `severity` (`P0`), `event` (`alert`), `color` (`red`), `retries` (`3`), `retry-delay-seconds` (`2`), `fail-on-error` (`true`) | `webhook_url`, `fallback_webhook_url`, `feishu_sign_secret` |
+
+Reliable zero-dependency Python3 notification delivery used by default-branch CI
+failure alerts (`keel.yml`) and release / rollback notifications (`release.yml`):
+exponential backoff retries (network, 5xx, 429), strict Feishu JSON receipt
+verification (`code == 0` or `StatusCode == 0`), optional Feishu HMAC-SHA256
+signing, automatic fallback failover, and GitHub Step Summary delivery receipts.
+Skips gracefully when no webhook secret is configured.
 
 ## `post-deploy-verify.yml`
 

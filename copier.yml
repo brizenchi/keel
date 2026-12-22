@@ -33,6 +33,8 @@ _skip_if_exists:
   - docs/standards/PROJECT.md
   - docs/ARCHITECTURE_MAP.md
   - .keel/ratchet-baseline.txt
+  - .keel/architecture.yml
+  - .keel/architecture-baseline.txt
   - ops/probes.yml
 
 _message_after_copy: |
@@ -45,6 +47,9 @@ _message_after_copy: |
   [%- endif %]
   [%- if 'ratchets' in components %]
     keel ratchet init           record existing debt in .keel/ratchet-baseline.txt (for legacy repos)
+  [%- endif %]
+  [%- if 'architecture' in components %]
+    keel arch check             verify executable import boundaries (.keel/architecture.yml)
   [%- endif %]
   [%- if 'probes' in components %]
     keel probe run --dry-run    validate ops/probes.yml and preview alert payloads
@@ -92,7 +97,8 @@ components:
     "commit-lint     PR titles must follow Conventional Commits (CI)": commit-lint
     "pr-contract     PR body structure & optional linked-issue check (CI)": pr-contract
     "secrets         secret scanning: gitleaks config + CI job": secrets
-    "ratchets        mechanical per-rule checks with monotonic baseline (CI + CLI)": ratchets
+    "ratchets        extensible constraints engine & monotonic baseline (CI + CLI)": ratchets
+    "architecture    executable module import boundaries (.keel/architecture.yml, CI)": architecture
     "hooks           local git hooks: secret scan + formatters (lefthook.yml)": hooks
     "github          required-checks list used by `keel github`": github
     "pr-template     pull request template": pr-template
@@ -105,7 +111,7 @@ components:
     "ai              AI assistant rules: AGENTS.md, CLAUDE.md, Claude Code hooks": ai
     "release         controlled release workflow with post-deploy verify & rollback": release
     "probes          scheduled synthetic probes & vendor checks (GitHub Actions)": probes
-  default: '["docs", "ci", "commit-lint", "pr-contract", "secrets", "ratchets", "hooks", "github", "pr-template", "issue-templates", "codeowners", "dependabot", "security-policy", "editorconfig", "gitignore", "ai"]'
+  default: '["docs", "ci", "commit-lint", "pr-contract", "secrets", "ratchets", "architecture", "hooks", "github", "pr-template", "issue-templates", "codeowners", "dependabot", "security-policy", "editorconfig", "gitignore", "ai"]'
 
 # A separate yes/no question rather than a `components` entry, so projects
 # installed before it existed keep these files on update (new questions take
@@ -143,6 +149,12 @@ python_projects:
   default: '[{"dir": "."}]'
   when: "[[ 'python' in languages ]]"
 
+custom_actions:
+  type: yaml
+  help: "Extra GitHub Actions in keel.yml: list of {name, run? | uses?, working_directory?, paths?, required?, timeout?}"
+  default: "[]"
+  when: "[[ 'ci' in components or 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components ]]"
+
 codeowners:
   type: str
   help: Default code owners (space separated GitHub handles or teams)
@@ -170,7 +182,7 @@ ci_mode:
     standalone: standalone
     reusable: reusable
   default: standalone
-  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or ('ci' in components and languages) ]]"
+  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
 
 ci_caller_job:
   type: str
@@ -182,20 +194,20 @@ ci_aggregate_gate:
   type: bool
   help: "Aggregate all required CI checks into a single 'verify' gate job (1 required check in GitHub ruleset)"
   default: true
-  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or ('ci' in components and languages) ]]"
+  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
 
 ci_skip_draft:
   type: bool
   help: "Skip expensive build/test jobs on draft pull requests until marked ready for review"
   default: true
-  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or ('ci' in components and languages) ]]"
+  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
 
 alert_provider:
   type: str
-  help: "Alert webhook payload format for release notifications and synthetic probes"
+  help: "Alert webhook payload format for CI failure, release notifications, and synthetic probes"
   choices:
     "Feishu (Lark) group webhook": feishu
     "Slack incoming webhook": slack
     "Generic JSON webhook": webhook
   default: feishu
-  when: "[[ 'probes' in components or 'release' in components ]]"
+  when: "[[ 'probes' in components or 'release' in components or 'ci' in components ]]"
