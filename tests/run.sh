@@ -15,6 +15,19 @@
 # macOS) to keep it compatible with the oldest shell users are likely to have.
 set -euo pipefail
 
+# Fail fast with one clear message instead of a page of ✗ lines when a tool is missing.
+missing=()
+for tool in git python3 actionlint shellcheck; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+python3 -c 'import yaml' >/dev/null 2>&1 || missing+=("python3 module: yaml (PyYAML)")
+if [ ${#missing[@]} -gt 0 ]; then
+  echo "tests/run.sh: missing requirements:" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  echo "Run it as: uv run --no-project --with pyyaml -- bash tests/run.sh (see CONTRIBUTING.md)" >&2
+  exit 2
+fi
+
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
