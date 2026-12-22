@@ -1,5 +1,8 @@
-# Reusable: post-deploy production verification (HTTP health/ready probes,
-# optional Prometheus/VictoriaMetrics PromQL SLO gate, and optional smoke command).
+# Reusable: post-deploy production verification.
+#   Managed mode (default for hosted services): HTTP health/ready probes plus the
+#   number of new Sentry issues the release introduced while it is watched.
+#   Optional: a Prometheus/VictoriaMetrics PromQL SLO gate (self-hosted keel-stack)
+#   and a custom smoke command. Every check runs only when configured.
 # Zero external dependencies: uses Python3 standard library.
 name: post-deploy-verify
 
@@ -54,6 +57,46 @@ on:
         description: Seconds to wait for metrics ingestion before evaluating promql-query
         type: number
         default: 0
+      sentry-project:
+        description: Sentry project slug; with sentry-release, enables the new-issue gate (managed mode)
+        type: string
+        default: ""
+      sentry-release:
+        description: Sentry release version deployed (e.g. v1.4.0); must match the SDK's release option
+        type: string
+        default: ""
+      sentry-org:
+        description: Sentry organization slug
+        type: string
+        default: ""
+      sentry-url:
+        description: Sentry base URL (SaaS or self-hosted)
+        type: string
+        default: "https://sentry.io"
+      sentry-environment:
+        description: Optional Sentry environment filter (e.g. production)
+        type: string
+        default: ""
+      sentry-tag-key:
+        description: Optional tag that identifies this service when several share one Sentry project
+        type: string
+        default: ""
+      sentry-tag-value:
+        description: Value of sentry-tag-key for this service
+        type: string
+        default: ""
+      sentry-window-minutes:
+        description: Minutes to watch the release for new Sentry issues after deployment (0 checks once, max 30)
+        type: number
+        default: 10
+      sentry-max-new-issues:
+        description: Maximum new unresolved Sentry issues first seen in this release before verification fails
+        type: number
+        default: 0
+      sentry-poll-seconds:
+        description: Seconds between Sentry checks during the watch window
+        type: number
+        default: 60
       smoke-cmd:
         description: Optional custom shell command for post-deploy smoke verification
         type: string
@@ -66,6 +109,15 @@ on:
       promql_token:
         description: Optional Bearer token for Prometheus/VictoriaMetrics API authentication
         required: false
+      sentry_auth_token:
+        description: Sentry auth token with event:read (needed when sentry-project is set)
+        required: false
+      sentry_org:
+        description: Sentry organization slug, used when the sentry-org input is empty
+        required: false
+      sentry_url:
+        description: Sentry base URL, used instead of the sentry-url input when set
+        required: false
 
 permissions:
   contents: read
@@ -74,7 +126,7 @@ jobs:
   verify:
     name: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - name: Checkout repository for smoke command
         if: ${{ inputs.smoke-cmd != '' }}
@@ -87,13 +139,33 @@ jobs:
           PROMQL_URL: ${{ inputs.promql-url }}
           PROMQL_QUERY: ${{ inputs.promql-query }}
           SMOKE_CMD: ${{ inputs.smoke-cmd }}
+          SENTRY_PROJECT: ${{ inputs.sentry-project }}
+          SENTRY_RELEASE: ${{ inputs.sentry-release }}
+          SENTRY_ORG: ${{ inputs.sentry-org || secrets.sentry_org }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.sentry_auth_token }}
+          SENTRY_WINDOW_MINUTES: ${{ inputs.sentry-window-minutes }}
           REQUIRE_CHECK: ${{ inputs.require-check }}
         run: |
           has_promql=false
           if [ -n "$PROMQL_URL" ] && [ -n "$PROMQL_QUERY" ]; then has_promql=true; fi
-          if [ -z "$HEALTH_URL" ] && [ -z "$READY_URL" ] && [ "$has_promql" = false ] && [ -z "$SMOKE_CMD" ]; then
+          has_sentry=false
+          if [ -n "$SENTRY_PROJECT" ] && [ -n "$SENTRY_RELEASE" ]; then
+            has_sentry=true
+            missing=""
+            [ -n "$SENTRY_ORG" ] || missing="$missing sentry-org"
+            [ -n "$SENTRY_AUTH_TOKEN" ] || missing="$missing sentry_auth_token"
+            if [ -n "$missing" ]; then
+              echo "::error::Sentry new-issue gate is enabled (sentry-project + sentry-release) but missing:$missing (organization: sentry-org input or sentry_org secret)"
+              exit 1
+            fi
+            if ! python3 -c 'import sys; v = float(sys.argv[1]); sys.exit(0 if 0 <= v <= 30 else 1)' "$SENTRY_WINDOW_MINUTES"; then
+              echo "::error::sentry-window-minutes must be between 0 and 30 (got $SENTRY_WINDOW_MINUTES)"
+              exit 1
+            fi
+          fi
+          if [ -z "$HEALTH_URL" ] && [ -z "$READY_URL" ] && [ "$has_promql" = false ] && [ "$has_sentry" = false ] && [ -z "$SMOKE_CMD" ]; then
             if [ "$REQUIRE_CHECK" = "true" ]; then
-              echo "::error::post-deploy-verify requires at least one of health-url, ready-url, promql-url+promql-query, or smoke-cmd"
+              echo "::error::post-deploy-verify requires at least one of health-url, ready-url, sentry-project+sentry-release, promql-url+promql-query, or smoke-cmd"
               exit 1
             fi
             echo "::warning::No post-deploy verification targets configured; skipping live verification"
@@ -271,6 +343,102 @@ jobs:
               sys.exit(1)
 
           print(f"OK PromQL post-deploy gate passed ({len(finite_samples)} sample(s), max={max_seen} <= {max_val})")
+          PY
+
+      - name: Sentry new-issue gate
+        if: ${{ inputs.sentry-project != '' && inputs.sentry-release != '' }}
+        env:
+          SENTRY_URL: ${{ secrets.sentry_url || inputs.sentry-url }}
+          SENTRY_ORG: ${{ inputs.sentry-org || secrets.sentry_org }}
+          SENTRY_PROJECT: ${{ inputs.sentry-project }}
+          SENTRY_RELEASE: ${{ inputs.sentry-release }}
+          SENTRY_ENVIRONMENT: ${{ inputs.sentry-environment }}
+          SENTRY_TAG_KEY: ${{ inputs.sentry-tag-key }}
+          SENTRY_TAG_VALUE: ${{ inputs.sentry-tag-value }}
+          SENTRY_WINDOW_MINUTES: ${{ inputs.sentry-window-minutes }}
+          SENTRY_MAX_NEW_ISSUES: ${{ inputs.sentry-max-new-issues }}
+          SENTRY_POLL_SECONDS: ${{ inputs.sentry-poll-seconds }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.sentry_auth_token }}
+          TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        run: |
+          python3 - <<'PY'
+          from __future__ import annotations
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          base = (os.environ.get("SENTRY_URL") or "https://sentry.io").strip().rstrip("/")
+          org = os.environ["SENTRY_ORG"].strip()
+          project = os.environ["SENTRY_PROJECT"].strip()
+          release = os.environ["SENTRY_RELEASE"].strip()
+          env_name = os.environ.get("SENTRY_ENVIRONMENT", "").strip()
+          tag_key = os.environ.get("SENTRY_TAG_KEY", "").strip()
+          tag_value = os.environ.get("SENTRY_TAG_VALUE", "").strip()
+          window_s = max(0.0, float(os.environ.get("SENTRY_WINDOW_MINUTES", "10")) * 60)
+          max_new = int(float(os.environ.get("SENTRY_MAX_NEW_ISSUES", "0")))
+          poll_s = max(1.0, float(os.environ.get("SENTRY_POLL_SECONDS", "60")))
+          token = os.environ["SENTRY_AUTH_TOKEN"].strip()
+          timeout_s = float(os.environ.get("TIMEOUT_SECONDS", "10"))
+
+          # New issues = unresolved issues first seen in this release (resolved / ignored noise does not count).
+          terms = ["is:unresolved", f'firstRelease:"{release}"']
+          if env_name:
+              terms.append(f'environment:"{env_name}"')
+          if tag_key:
+              terms.append(f'{tag_key}:"{tag_value or project}"')
+          query = " ".join(terms)
+          url = (
+              f"{base}/api/0/projects/{urllib.parse.quote(org, safe='')}/{urllib.parse.quote(project, safe='')}/issues/?"
+              + urllib.parse.urlencode({"query": query, "limit": 100})
+          )
+          headers = {"Authorization": f"Bearer {token}", "Accept": "application/json", "User-Agent": "keel-post-deploy-verify/1"}
+
+          def count_new() -> tuple[int, list[dict]]:
+              req = urllib.request.Request(url, headers=headers, method="GET")
+              with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                  issues = json.loads(resp.read().decode("utf-8", errors="replace"))
+                  hits = resp.headers.get("X-Hits")
+              if not isinstance(issues, list):
+                  raise ValueError(f"unexpected response: {str(issues)[:200]}")
+              total = int(hits) if hits and hits.isdigit() else len(issues)
+              return total, issues
+
+          print(f"Watching Sentry {org}/{project} for {window_s / 60:g} min: {query!r} (fail when > {max_new})")
+          start = time.monotonic()
+          ok_polls = 0
+          last_err = ""
+          while True:
+              try:
+                  total, issues = count_new()
+                  ok_polls += 1
+                  print(f"new issues in {release}: {total}")
+                  if total > max_new:
+                      for issue in issues[:5]:
+                          print(f"::error::New Sentry issue in {release}: {issue.get('title', '?')} ({issue.get('permalink', '')})")
+                      print(f"::error::Sentry new-issue gate failed: {total} new issue(s) in {release} > {max_new}")
+                      sys.exit(1)
+              except urllib.error.HTTPError as exc:
+                  body = exc.read().decode("utf-8", errors="replace")[:300]
+                  last_err = f"HTTP {exc.code}: {body}"
+                  print(f"::warning::Sentry query failed ({last_err})")
+                  if exc.code in (401, 403, 404):
+                      print(f"::error::Sentry rejected the query ({last_err}); check SENTRY_AUTH_TOKEN (event:read), org and project")
+                      sys.exit(1)
+              except Exception as exc:
+                  last_err = str(exc)
+                  print(f"::warning::Sentry query failed ({last_err})")
+              if time.monotonic() - start >= window_s:
+                  break
+              time.sleep(min(poll_s, max(0.0, window_s - (time.monotonic() - start))))
+
+          if ok_polls == 0:
+              print(f"::error::Could not read Sentry during the watch window: {last_err}")
+              sys.exit(1)
+          print(f"OK Sentry new-issue gate passed ({release}: <= {max_new} new issue(s) after {window_s / 60:g} min)")
           PY
 
       - name: Run smoke command

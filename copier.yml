@@ -261,3 +261,51 @@ release_verify_max_value:
   help: "Default maximum allowed value for post-deploy PromQL verification"
   default: "0.05"
   when: "[[ 'release' in components ]]"
+
+release_ready_url:
+  type: str
+  help: "Default post-deploy readiness URL (overridable by vars.POST_DEPLOY_READY_URL; from keel.yml service.base_url + ready_path)"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+sentry_project:
+  type: str
+  help: "Sentry project for release registration and the new-issue gate (keel.yml service.providers.errors.project, default service.name)"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+sentry_org:
+  type: str
+  help: "Sentry organization slug (keel.yml service.providers.errors.organization; empty uses SENTRY_ORG)"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+sentry_tag_key:
+  type: str
+  help: "Sentry tag that tells services sharing one project apart (keel.yml service.providers.errors.tag_key)"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+sentry_tag_value:
+  type: str
+  help: "Value of sentry_tag_key for this service"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+release_verify_sentry:
+  type: bool
+  help: "Fail post-deploy verification (and roll back) when the release adds too many new Sentry issues"
+  default: false
+  when: "[[ 'release' in components ]]"
+
+release_sentry_minutes:
+  type: str
+  help: "Minutes to watch a release for new Sentry issues after deployment (0-30)"
+  default: "10"
+  when: "[[ 'release' in components ]]"
+
+release_sentry_max_new_issues:
+  type: str
+  help: "Maximum new Sentry issues a release may introduce during the watch window"
+  default: "0"
+  when: "[[ 'release' in components ]]"
