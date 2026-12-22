@@ -677,7 +677,7 @@ heartbeats:
   - { name: nightly-invoice-run, max_age: 26h }
 context: { traces: true, logs: true, deploy_markers: true }
 slo: { p95_ms: 250, error_rate: 0.02 }
-observability: { sentry_release: true }
+observability: { sentry_release: true, verify_sentry_minutes: 15, verify_sentry_max_new_issues: 1 }
 '
 check "full service block passes .keel/schema.json" "validate_keel_schema '$d'"
 check "keel check fails while health.yml is stale (keel.yml changed, no keel sync)" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
@@ -711,7 +711,7 @@ w = doc['jobs']['verify']['with']
 assert \"'billing'\" in w['sentry-project'], w
 assert w['sentry-release'] == '\${{ needs.plan.outputs.version }}'
 assert w['sentry-tag-key'] == 'server_name' and w['sentry-tag-value'] == 'billing-api', w
-assert \"'10'\" in w['sentry-window-minutes'] and \"'0'\" in w['sentry-max-new-issues'], w
+assert \"'15'\" in w['sentry-window-minutes'] and \"'1'\" in w['sentry-max-new-issues'], w
 assert 'https://billing.example.com/readyz' in w['ready-url'], w
 assert 'sentry_auth_token' in doc['jobs']['verify']['secrets']
 assert any(s.get('name') == 'Check Sentry new-issue gate prerequisites' for s in doc['jobs']['plan']['steps'])
@@ -764,7 +764,9 @@ for bad_svc in \
   '{name: x, objectives: {availability: 99.9}}' \
   '{name: x, heartbeats: [{name: nightly}]}' \
   '{name: x, dependencies: [{name: db, kind: mainframe}]}' \
-  '{name: x, health_file: /etc/health.yml}'; do
+  '{name: x, health_file: /etc/health.yml}' \
+  '{name: x, observability: {verify_sentry: true}}' \
+  '{name: x, providers: {errors: sentry}, observability: {verify_sentry_minutes: 45}}'; do
   cp "$d/keel.yml" "$work/keel.yml.saved"
   set_service "$d" "$bad_svc"
   check "keel check rejects service $bad_svc" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
