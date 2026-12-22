@@ -5,11 +5,11 @@ e.g. fix(api): reject expired tokens[% if 'docs' in components %] — see docs/s
 
 ## What and why
 
-<!-- Context, problem, approach. Related issue: Closes #123 -->
+<!-- Problem being solved, approach taken, and key trade-offs.[% if require_linked_issue %] Required: link an issue (e.g. Closes #123 or a full GitHub issue URL).[% else %] Related issue (optional): Closes #123[% endif %] -->
 
 ## How it was verified
 
-<!-- Tests run, manual steps, screenshots or logs -->
+<!-- Tests run, manual verification steps, screenshots or logs -->
 
 [%- if 'go' in languages %]
 - [ ] Go: `gofmt -s -l .` prints nothing; `go vet ./...` and `go test -race ./...` pass
@@ -20,18 +20,21 @@ e.g. fix(api): reject expired tokens[% if 'docs' in components %] — see docs/s
 [%- if 'python' in languages %]
 - [ ] Python: `ruff check`, `ruff format --check` and `pytest` pass
 [%- endif %]
+[%- if 'ratchets' in components or 'architecture' in components %]
+- [ ] Governance checks: `keel check` passes with no new violations
+[%- endif %]
 - [ ] Project-specific checks[% if 'docs' in components %] (see `docs/standards/PROJECT.md`)[% endif %]
 
 ## Impact and risk
+
+<!-- Blast radius, backwards compatibility, rollout order, and how to roll back (e.g. revert PR, feature flag, or migration rollback). -->
 
 [%- if backend %]
 - [ ] API changed: callers' types or clients (frontend, other services) are updated in this pull request
 - [ ] Database changed: a new migration was added, no applied migration was edited, and it can be rolled back
 [%- endif %]
 - [ ] New configuration: example configuration and docs are updated, and every environment is set
-- [ ] New dependency: the reason is given below
-
-<!-- How to roll back; release ordering to watch out for -->
+- [ ] New dependency: the reason is given above
 
 ## Checklist
 

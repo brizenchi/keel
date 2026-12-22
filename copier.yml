@@ -1,12 +1,14 @@
-# keel — engineering standards for any Git repository.
+# keel — GitHub code & notification reliability for any Git repository.
 #
 # Use the `keel` CLI rather than calling Copier directly:
-#   keel init        install into the current repository
-#   keel config      change answers / components (keeps the installed version)
-#   keel update      move to a newer keel release
+#   keel init [--preset ...]   create keel.yml and GitHub workflows
+#   keel sync [--github]       apply keel.yml changes to workflows & rulesets
+#   keel check                 validate keel.yml, architecture boundaries, rules & probes
+#   keel notify-test           end-to-end test reliable webhook delivery
+#   keel update                move to a newer keel release (keeps keel.yml & baselines)
+#   keel status                installed version, presets, debt & sync drift
 #
-# Answers live in .keel/answers.yml. Every generated file is plain and editable:
-# updates are three-way merges, so local edits survive.
+# Edit root `keel.yml` and run `keel sync`; Copier state lives in `.keel/answers.yml`.
 
 _min_copier_version: "9.4.0"
 _subdirectory: template
@@ -31,24 +33,27 @@ _skip_if_exists:
   - SECURITY.md
   - .gitignore
   - docs/standards/PROJECT.md
+  - docs/ARCHITECTURE_MAP.md
+  - /keel.yml
+  - .keel/baselines.txt
 
 _message_after_copy: |
 
-  keel installed. Review with `git status` and `git diff`, then:
+  keel installed. Edit `keel.yml` anytime and run `keel sync`:
 
-    keel status                 what is installed and what still needs doing
-  [%- if 'hooks' in components %]
-    keel hooks                  install the local git hooks (lefthook)
-  [%- endif %]
+    keel status                 version, presets, baseline debt & sync drift
+    keel check                  validate keel.yml, architecture boundaries & rules
+    keel check --baseline       snapshot existing debt into .keel/baselines.txt (legacy repos)
   [%- if 'github' in components %]
-    keel github --dry-run       preview GitHub settings (rulesets, squash merges, secret scanning)
+    keel sync --github --dry-run  preview GitHub rulesets & repository settings
+  [%- endif %]
+  [%- if 'hooks' in components %]
+    keel hooks                  install local git hooks (lefthook)
   [%- endif %]
   [%- if ci_mode == 'reusable' %]
     call .github/workflows/keel.yml from your own workflow:  [[ ci_caller_job ]]: { uses: ./.github/workflows/keel.yml }
   [%- endif %]
     git add -A && git commit -m "chore: install keel"
-
-  Change components or answers later with `keel config`, `keel enable`, `keel disable`, `keel set`.
 
 _message_after_update: |
 
@@ -73,25 +78,36 @@ default_branch:
   help: Default branch
   default: main
 
+presets:
+  type: yaml
+  help: "Built-in presets, e.g. [go-backend, docker-service, observability, feishu-alerts] (go-backend, node-web, python-service, strict-pr, feishu-alerts, slack-alerts, production-service, docker-service, observability)"
+  default: "[]"
+
 components:
   type: str
   help: Components to install (space toggles, enter confirms)
   multiselect: true
   choices:
-    "docs            standards documents (docs/standards/)": docs
-    "ci              language checks in CI (.github/workflows/keel.yml)": ci
+    "docs            standards documents (docs/standards/, docs/ARCHITECTURE_MAP.md)": docs
+    "ci              language checks + CI meta-guards (.github/workflows/keel.yml)": ci
     "commit-lint     PR titles must follow Conventional Commits (CI)": commit-lint
+    "pr-contract     PR body structure & optional linked-issue check (CI)": pr-contract
     "secrets         secret scanning: gitleaks config + CI job": secrets
+    "ratchets        extensible constraints engine & unified baseline (CI + CLI)": ratchets
+    "architecture    executable module import boundaries (keel.yml, CI + CLI)": architecture
     "hooks           local git hooks: secret scan + formatters (lefthook.yml)": hooks
-    "github          required-checks list used by `keel github`": github
+    "github          required-checks list used by `keel sync --github`": github
     "pr-template     pull request template": pr-template
+    "issue-templates GitHub issue forms (bug, feature, cross-module change)": issue-templates
     "codeowners      CODEOWNERS": codeowners
     "dependabot      Dependabot version updates": dependabot
     "security-policy SECURITY.md": security-policy
     "editorconfig    .editorconfig": editorconfig
     "gitignore       .gitignore (only when the project has none)": gitignore
     "ai              AI assistant rules: AGENTS.md, CLAUDE.md, Claude Code hooks": ai
-  default: '["docs", "ci", "commit-lint", "secrets", "hooks", "github", "pr-template", "codeowners", "dependabot", "security-policy", "editorconfig", "gitignore", "ai"]'
+    "release         controlled release workflow with post-deploy verify & rollback": release
+    "probes          scheduled synthetic probes & vendor checks (GitHub Actions)": probes
+  default: '["docs", "ci", "commit-lint", "pr-contract", "secrets", "ratchets", "architecture", "hooks", "github", "pr-template", "issue-templates", "codeowners", "dependabot", "security-policy", "editorconfig", "gitignore", "ai"]'
 
 # A separate yes/no question rather than a `components` entry, so projects
 # installed before it existed keep these files on update (new questions take
@@ -129,6 +145,12 @@ python_projects:
   default: '[{"dir": "."}]'
   when: "[[ 'python' in languages ]]"
 
+custom_actions:
+  type: yaml
+  help: "Extra GitHub Actions in keel.yml: list of {name, run? | uses?, working_directory?, paths?, required?, timeout?}"
+  default: "[]"
+  when: "[[ 'ci' in components or 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components ]]"
+
 codeowners:
   type: str
   help: Default code owners (space separated GitHub handles or teams)
@@ -141,6 +163,12 @@ commit_scopes:
   default: "[]"
   when: "[[ 'docs' in components ]]"
 
+require_linked_issue:
+  type: bool
+  help: "Require PR bodies to reference an issue (Closes/Fixes/Resolves #N or issue URL)"
+  default: false
+  when: "[[ 'pr-contract' in components or 'ai' in components ]]"
+
 ci_mode:
   type: str
   help: >-
@@ -150,10 +178,86 @@ ci_mode:
     standalone: standalone
     reusable: reusable
   default: standalone
-  when: "[[ 'commit-lint' in components or 'secrets' in components or ('ci' in components and languages) ]]"
+  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
 
 ci_caller_job:
   type: str
   help: Job id in your workflow that calls keel.yml (prefixes the required check names)
   default: keel
   when: "[[ ci_mode == 'reusable' ]]"
+
+ci_aggregate_gate:
+  type: bool
+  help: "Aggregate all required CI checks into a single 'verify' gate job (1 required check in GitHub ruleset)"
+  default: true
+  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
+
+ci_skip_draft:
+  type: bool
+  help: "Skip expensive build/test jobs on draft pull requests until marked ready for review"
+  default: true
+  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
+
+alert_provider:
+  type: str
+  help: "Alert webhook payload format for CI failure, release notifications, and synthetic probes"
+  choices:
+    "Feishu (Lark) group webhook": feishu
+    "Slack incoming webhook": slack
+    "Generic JSON webhook": webhook
+  default: feishu
+  when: "[[ 'probes' in components or 'release' in components or 'ci' in components ]]"
+
+notify_on_main_fail:
+  type: str
+  help: "Notification route triggered when default-branch CI fails (empty disables)"
+  default: p0_prod
+  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
+
+notify_on_main_fail_secret:
+  type: str
+  help: "GitHub Secret name mapped to notify_on_main_fail"
+  default: ALERT_WEBHOOK_P0_PROD
+  when: "[[ notify_on_main_fail | default('') != '' ]]"
+
+release_health_url:
+  type: str
+  help: "Default post-deploy health URL (overridable by vars.POST_DEPLOY_HEALTH_URL)"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+release_expect_status:
+  type: str
+  help: "Default expected HTTP status code(s) for post-deploy verification"
+  default: "200"
+  when: "[[ 'release' in components ]]"
+
+release_expect_body:
+  type: str
+  help: "Default required substring in post-deploy health response body"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+release_smoke_cmd:
+  type: str
+  help: "Default post-deploy smoke shell command"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+service_name:
+  type: str
+  help: "Service name used for OTEL_SERVICE_NAME and deployment annotations"
+  default: "[[ project_name ]]"
+  when: "[[ 'release' in components ]]"
+
+release_verify_promql:
+  type: str
+  help: "Default PromQL expression evaluated during post-deploy verification"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+release_verify_max_value:
+  type: str
+  help: "Default maximum allowed value for post-deploy PromQL verification"
+  default: "0.05"
+  when: "[[ 'release' in components ]]"

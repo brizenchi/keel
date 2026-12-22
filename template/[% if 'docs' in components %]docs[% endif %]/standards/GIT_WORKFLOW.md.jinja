@@ -65,7 +65,7 @@ with `keel lint-commit`.
 
 1. Branch from the latest `[[ default_branch ]]`; push and open a pull request when done.
 2. **The title must be a valid commit message**: pull requests are squash-merged and the title becomes the commit.
-3. Fill in the template: what changed, why, how it was verified, risk and how to roll back.
+3. Fill in the template: what changed, why, how it was verified, risk and how to roll back.[% if require_linked_issue %] Link an issue (`Closes #123` or a full GitHub issue URL).[% endif %][% if 'pr-contract' in components %] CI's `pr-contract` check verifies the required sections.[% endif %]
 4. Merge only when CI passes and the required approvals are in (see [CODE_REVIEW.md](./CODE_REVIEW.md)).
 5. Always **Squash and merge**; the branch is deleted automatically.
 

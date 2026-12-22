@@ -41,8 +41,23 @@ Do not skip hooks with `git commit --no-verify`[% if 'ai' in components %]; the 
 [%- if 'commit-lint' in components %]
 | `commits / pr-title` | the pull request title follows Conventional Commits (it becomes the squash commit) |
 [%- endif %]
+[%- if 'pr-contract' in components %]
+| `pr-contract / pr-contract` | required PR body sections are filled in[% if require_linked_issue %] and an issue is linked[% endif %] |
+[%- endif %]
 [%- if 'secrets' in components %]
 | `secrets / gitleaks` | scans the full Git history for secrets |
+[%- endif %]
+[%- if 'ratchets' in components %]
+| `ratchets / ratchets` | extensible constraints (`pattern`, `path-immutable`, `co-change`, `root-guard`) from `keel.yml` against `.keel/baselines.txt` |
+[%- endif %]
+[%- if 'architecture' in components %]
+| `architecture / architecture` | executable module import boundary rules from `keel.yml` against `.keel/baselines.txt` |
+[%- endif %]
+[%- if custom_actions | default([]) %]
+| `action-*` | project-defined custom GitHub Actions declared under `actions:` in `keel.yml` |
+[%- endif %]
+[%- if 'ci' in components %]
+| `ci-guards / ci-guards` | verifies every PR workflow runner job defines a bounded `timeout-minutes` |
 [%- endif %]
 [%- if 'ci' in components and 'go' in languages %]
 | `go-* / check` | gofmt, go vet, go test -race |
@@ -57,6 +72,12 @@ Do not skip hooks with `git commit --no-verify`[% if 'ai' in components %]; the 
 | `python-* / check` | ruff check, ruff format --check, pytest |
 | `python-* / audit` | pip-audit (**does not block merging**) |
 [%- endif %]
+[%- if ci_aggregate_gate %]
+| `verify` | single aggregate gate over all enabled required checks |
+[%- endif %]
+[% if ci_skip_draft %]
+Draft pull requests skip expensive build, test, secret-scan and ratchet jobs until marked ready for review.
+[% endif %]
 [% if ci_mode == 'reusable' %]
 This project uses `ci_mode=reusable`: `keel.yml` is called by the `[[ ci_caller_job ]]` job in the
 project's own workflow, so check names start with `[[ ci_caller_job ]] / ` and later jobs such as
@@ -106,13 +127,12 @@ State in the pull request:
 ## Managing keel
 
 ```bash
-keel status                    # version, components, hooks, GitHub settings
-keel update                    # move to a newer release, keeping local edits
-keel config                    # answer all questions again
-keel enable ai / keel disable dependabot      # turn components on or off
-keel add go_modules dir=services/api          # check another directory
+keel status                    # version, presets, baseline debt & sync drift
+keel sync [--github]           # apply keel.yml changes to workflows & rulesets
+keel check                     # validate keel.yml, architecture boundaries & rules
+keel notify-test --dry-run     # verify notification channel end-to-end
+keel update                    # move to a newer release, keeping keel.yml & baselines
 ```
 
-Each command lists the files it changed; review them with `git diff` and commit
-(`chore: update keel`). Change languages, directories and components through these
-commands rather than editing the job list in `keel.yml` by hand.
+Each change to `keel.yml` followed by `keel sync` produces one reviewable diff
+(`git diff`). Edit `keel.yml` rather than editing the job list in `.github/workflows/keel.yml` by hand.

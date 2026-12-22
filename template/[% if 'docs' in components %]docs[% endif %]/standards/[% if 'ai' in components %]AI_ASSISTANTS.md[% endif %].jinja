@@ -6,9 +6,11 @@ tasks, and **automated checks** make sure non-compliant code cannot land even wh
 assistant ignores the text.
 
 ```text
+Human map (< 50 lines)        docs/ARCHITECTURE_MAP.md
 Standards (for people)        docs/standards/*.md
         │ distilled into
-Rule files (always loaded)    AGENTS.md          ← read by Codex, Cursor and others
+Rule files (always loaded)    AGENTS.md          ← root rules (Codex, Cursor, …)
+                              <dir>/AGENTS.md    ← module boundaries, invariants, traps (`keel sync`)
                               CLAUDE.md          ← read by Claude Code; contains @AGENTS.md
         │
 Procedures (on demand)        .claude/skills/<name>/SKILL.md (added by the project)
@@ -23,8 +25,10 @@ Automated checks (enforced)   .claude/settings.json[% if 'hooks' in components %
 | From the top to "Project-specific rules" | keel | refreshed by `keel update` |
 | "Project-specific rules" | **this project** | architecture, layout, commands; kept on update |
 
-Subdirectories may have their own `AGENTS.md` (plus a `CLAUDE.md` containing only
-`@AGENTS.md`) with rules specific to that directory.
+Subdirectories may have their own `AGENTS.md` (declare them under `architecture.modules` in `keel.yml`
+and run `keel sync`) capturing `Boundaries & Ownership`, `Invariants (Must Never Break)`, and
+`Traps That Already Cost Us`. The closest `AGENTS.md` wins on conflict. Keep
+[ARCHITECTURE_MAP.md](../ARCHITECTURE_MAP.md) under 50 lines as the human overview.
 
 Writing guidelines:
 

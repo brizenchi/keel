@@ -18,6 +18,7 @@ jobs:
     name: pr-title
     if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Conventional Commits title
         env:
@@ -30,7 +31,7 @@ jobs:
             "Revert \""*) exit 0 ;;
           esac
           pattern="^(${TYPES})(\([a-z0-9._/-]+\))?!?: [^ ].{0,71}$"
-          if printf '%s' "$TITLE" | grep -Eq "$pattern"; then
+          if grep -Eq "$pattern" <<<"$TITLE"; then
             echo "✓ $TITLE"
             exit 0
           fi

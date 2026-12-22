@@ -1,97 +1,103 @@
 # CLI reference
 
-`keel` is a single bash script. It is installed globally by
-[`install.sh`](../install.sh) and copied into every project as `.keel/bin/keel`.
-It drives [Copier](https://copier.readthedocs.io/) (through `uvx` or `pipx`) and
-the GitHub CLI.
+`keel` is a single bash script installed globally by [`install.sh`](../install.sh)
+and copied into every project as `.keel/bin/keel`. It drives
+[Copier](https://copier.readthedocs.io/) (through `uvx` or `pipx`), Python3
+standard tooling, and the GitHub CLI.
 
 Requirements: `git`, `uv` or `pipx`, and `python3` with PyYAML or `uv`.
 Optional: `lefthook`, `gitleaks`, `gh`.
 
-Commands that change files (`init`, `config`, `enable`, `disable`, `set`, `add`,
-`remove`, `update`) refuse to run on a dirty working tree and print the changed
-files when they finish, so every change is one reviewable diff.
+## Core commands
 
-## Install and inspect
+### `keel init [--preset p1,p2] [--version REF] [--defaults] [-- COPIER_ARGS]`
 
-### `keel init [--version REF] [--defaults] [-- COPIER_ARGS]`
-
-Installs keel into the current repository. Detects the GitHub repository from
-the `origin` remote and the languages present in the repository root, then asks
-the questions described in [configuration.md](configuration.md).
+Initializes `keel.yml`, `.keel/schema.json`, `.keel/baselines.txt`, and the
+selected GitHub workflows in the current repository. Automatically detects the
+GitHub `owner/name` from `origin` and root languages (`go.mod`, `package.json`,
+`pyproject.toml` / `requirements.txt`).
 
 | Option | Meaning |
 | --- | --- |
-| `--version REF` | Install a specific release (default: latest tag) |
-| `--defaults` | Do not ask; use defaults plus any `--data` passed after `--` |
+| `--preset p1,p2` | Non-interactive init using built-in presets (e.g. `go-backend,feishu-alerts`) |
+| `--version REF` | Install a specific release tag (default: latest tag) |
+| `--defaults` | Use defaults (plus detected root languages when no extra `--data` is given) |
 | `-- ARGS` | Extra Copier arguments, e.g. `--data 'languages=["go"]'` |
 
-### `keel status`
+### `keel sync [--github] [--dry-run] [--solo] [--approvals N] [--no-admin-bypass] [--repo owner/name]`
 
-Installed template version and source, repository, languages, CI mode,
-enabled components, available updates, whether the git hooks are installed,
-and — with an authenticated `gh` — whether the `keel` ruleset is active.
+Validates root `keel.yml` against the schema, expands active `presets`, updates
+`.keel/answers.yml`, and deterministically re-renders `.github/workflows/*` and
+`.keel/required-checks.txt` without changing the installed keel version.
 
-### `keel doctor`
+- Allows `keel.yml` and `.keel/baselines.txt` to have uncommitted edits so you can
+  edit `keel.yml` and run `keel sync` immediately, then review one clean `git diff`.
+- Scaffolds missing `<path>/AGENTS.md` guides for every entry in
+  `architecture.modules` (never overwrites existing files).
+- When `service.observability.export_alert_rules: true`, generates Prometheus /
+  VictoriaMetrics alerting rules at `ops/keel-alert-rules.yml` (and cleans it up
+  when disabled).
+- With `--github`, also idempotently applies repository settings and the `keel`
+  branch ruleset (`--dry-run` previews without changing GitHub).
 
-Checks required tools (`git`, `uv`/`pipx`) and optional ones (`lefthook`,
-`gitleaks`, `gh`). Exits non-zero when a required tool is missing.
+### `keel check [options]`
 
-## Configure
+Unified verification command backed by `keel.yml` (merged with active `presets`)
+and `.keel/baselines.txt`. Used identically locally and in GitHub Actions.
 
-These commands keep the installed version (`--vcs-ref=:current:`); use
-`keel update` to change versions.
+| Option | Meaning |
+| --- | --- |
+| *(default)* | Validate `keel.yml` schema + architecture import boundaries + all constraint rules |
+| `--baseline` | Scan tracked files and snapshot existing `arch\|` and `rule\|` debt into `.keel/baselines.txt` |
+| `--prune` | Remove fixed entries from `.keel/baselines.txt` (monotonic: never adds new violations) |
+| `--strict-prune` | Fail if `.keel/baselines.txt` contains fixed entries that can be pruned |
+| `--base REF` | Base git ref for `path-immutable` and `co-change` diff checks |
+| `--only schema,arch,rules,probes` | Run only the specified check subset |
+| `--probes` | Shorthand for `--only schema,probes` (run synthetic probes from `keel.yml`) |
+| `--dry-run` | With `--probes`: run checks and print Feishu/Slack/webhook alert payloads without sending |
+| `--heartbeat` | With `--probes`: send an optional summary to the `heartbeat` route (never `p0_prod`) |
+| `--state FILE` | Persist probe anti-flap state JSON (`OK->FAIL` firing, `FAIL->OK` resolved, hourly ongoing) |
 
-| Command | Example | Effect |
-| --- | --- | --- |
-| `keel config` | | Re-ask every question with current answers as defaults |
-| `keel components` | | List components and whether they are enabled |
-| `keel enable <c>...` | `keel enable ai hooks` | Add components; their files are generated |
-| `keel disable <c>...` | `keel disable dependabot` | Remove components; their files are deleted |
-| `keel set <k>=<v>...` | `keel set ci_mode=reusable ci_caller_job=checks` | Change answers |
-| `keel add <list> ...` | `keel add go_modules dir=services/api lint=false` | Append an entry (replaces one with the same `dir`) |
-| | `keel add commit_scopes api web` | Append scopes |
-| `keel remove <list> <dir\|value>` | `keel remove node_projects web` | Remove an entry |
+### `keel notify-test [--route p0_prod] [--provider feishu|slack|webhook] [--dry-run] [--url URL] [--fallback-url URL] [--sign-secret SECRET]`
 
-`keel add go_modules|node_projects|python_projects` also adds the language to
-`languages` when missing.
+End-to-end self-test for the reliable notification layer configured under
+`notify:` in `keel.yml`:
 
-## Upgrade
+- Exponential backoff retries on network errors, HTTP 429, and HTTP 5xx;
+- Strict Feishu JSON receipt verification (`code == 0` or `StatusCode == 0`);
+- Optional Feishu HMAC-SHA256 signing via `FEISHU_SIGN_SECRET`;
+- Automatic failover to `ALERT_WEBHOOK_FALLBACK` when primary delivery fails.
 
 ### `keel update [REF]`
 
-Moves to the latest release (or `REF`) with a three-way merge between the
-installed version, the new version and your working tree. Prints the version
-change and any files with conflict markers to resolve.
+Moves to the latest release (or `REF`) via Copier three-way merge. Preserves
+`keel.yml`, `.keel/baselines.txt`, `docs/ARCHITECTURE_MAP.md`, `PROJECT.md`,
+`CODEOWNERS`, `SECURITY.md`, `CLAUDE.md`, `.gitignore`, and all `<dir>/AGENTS.md`
+while updating `.keel/schema.json`, `.keel/bin/keel`, and managed workflows.
 
-## Git and GitHub
+### `keel status`
 
-### `keel hooks`
+Displays installed template version and available updates, repository/branch,
+active `presets`, CI gate mode and custom `actions` count, active architecture
+and constraint rule counts, remaining debt in `.keel/baselines.txt` (`arch` vs
+`rule`), **whether `keel.yml` has unsynced drift**, local hooks, and GitHub
+ruleset status.
 
-Runs `lefthook install` for the generated `lefthook.yml` and warns when
-`gitleaks` is missing.
+## Advanced / compatibility commands
 
-### `keel github [--dry-run] [--solo] [--approvals N] [--no-admin-bypass] [--repo owner/name]`
+Retained from keel v2.x so existing scripts continue to work unchanged:
 
-Applies, idempotently:
-
-- merge settings: squash only, PR title as commit title, delete branch on merge;
-- secret scanning and push protection (availability depends on the plan for private repositories);
-- Dependabot alerts and security updates, private vulnerability reporting;
-- a branch ruleset named `keel` on the default branch: no deletion or force
-  push, linear history, pull request with `N` approvals (default 1, `--solo` = 0),
-  resolved review threads, squash-only merges, and the status checks listed in
-  `.keel/required-checks.txt`.
-
-Repository admins may bypass the ruleset unless `--no-admin-bypass` is given.
-Features unavailable for the repository are reported as *skipped*.
-
-### `keel lint-commit [FILE | -m MSG]`
-
-Validates a commit subject against Conventional Commits:
-`type(scope)!: subject`, types `feat fix perf refactor docs test build ci chore revert`,
-subject ≤ 72 characters. Without arguments it checks `$COMMIT_TITLE` or the
-last commit.
+| Command | Purpose |
+| --- | --- |
+| `keel doctor` | Check required (`git`, `uv`/`pipx`) and optional (`lefthook`, `gitleaks`, `gh`) tools |
+| `keel hooks` | Run `lefthook install` for `lefthook.yml` |
+| `keel github [...]` | Apply GitHub repository settings and `keel` branch ruleset directly |
+| `keel config` | Re-answer Copier questions interactively |
+| `keel components` | List components and their on/off state |
+| `keel enable\|disable <c>...` | Toggle components directly in `.keel/answers.yml` |
+| `keel set <k>=<v>...` | Change answers directly in `.keel/answers.yml` |
+| `keel add\|remove <list> ...` | Edit list answers (`go_modules`, `node_projects`, `python_projects`, `commit_scopes`, `custom_actions`) |
+| `keel lint-commit [FILE \| -m MSG]` | Validate a Conventional Commits subject (≤ 72 chars) |
 
 ## Environment
 
@@ -100,5 +106,7 @@ last commit.
 | `KEEL_SOURCE` | `gh:brizenchi/keel` | Template source; a local path or fork works |
 | `KEEL_COPIER_SPEC` | `copier>=9.4,<10` | Copier version used |
 | `NO_COLOR` | | Disable coloured output |
-| `KEEL_VERSION`, `KEEL_INSTALL_DIR` | latest release, `~/.local/bin` | Used by `install.sh`; the download is verified against the release's `SHA256SUMS` |
-| `KEEL_REF` | | `install.sh` only: install from a branch or commit instead of a release (no checksum) |
+| `FEISHU_SIGN_SECRET` | | Optional Feishu custom bot HMAC-SHA256 signing secret |
+| `ALERT_WEBHOOK_FALLBACK` | | Optional fallback webhook URL if primary delivery fails |
+| `KEEL_VERSION`, `KEEL_INSTALL_DIR` | latest release, `~/.local/bin` | Used by `install.sh` (verified against `SHA256SUMS`) |
+| `KEEL_REF` | | `install.sh` only: install from a branch or commit (no checksum) |

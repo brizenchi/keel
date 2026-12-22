@@ -1,0 +1,35 @@
+name: Cross-module change
+description: Coordinate a change that crosses module or repository boundaries
+labels: [cross-module]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Goal & boundary change
+      description: What contract, schema, API, or shared behaviour is changing and why?
+    validations:
+      required: true
+  - type: textarea
+    id: modules
+    attributes:
+      label: Affected modules & owners
+      description: List every impacted module/repository and its owner (@handle or @org/team).
+      placeholder: |
+        - `services/api` — @owner-a
+        - `web/` — @owner-b
+    validations:
+      required: true
+  - type: textarea
+    id: contract
+    attributes:
+      label: Compatibility & rollout plan
+      description: Expand-migrate-contract steps, deployment ordering, and rollback plan.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification criteria
+      description: Integration or end-to-end checks proving all affected boundaries stay intact.
+    validations:
+      required: true

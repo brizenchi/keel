@@ -7,6 +7,35 @@ reusable-workflow inputs are the public API.
 
 ## [Unreleased]
 
+### Added
+
+- Single declarative root configuration (`keel.yml`) + JSON Schema + Built-in Presets:
+  - Consolidated project configuration into root `keel.yml` (project-owned, with `# yaml-language-server: $schema=.keel/schema.json`) and `.keel/schema.json` (JSON Schema Draft-07) for IDE autocompletion and strict validation.
+  - Unified monotonic baseline `.keel/baselines.txt` storing both `arch|` and `rule|` debt entries in one file.
+  - Nine built-in presets (`go-backend`, `node-web`, `python-service`, `docker-service`, `observability`, `strict-pr`, `feishu-alerts`, `slack-alerts`, `production-service`) shared identically by the local CLI and GitHub Actions workflows, with per-rule overrides in `keel.yml`.
+- Docker service & observability contracts (`keel` × `keel-stack` decoupled handshake):
+  - `docker-service` preset with multi-stage Dockerfile static checker (`dockerfile-healthcheck` and `dockerfile-non-root`), integrated with `.keel/baselines.txt`.
+  - `observability` preset enforcing low-cardinality Metrics labels (`no-high-cardinality-metrics`, allowing Trace Attributes / Log Fields / Error Tags) and structured logging, plus vendor-agnostic observability standards (`/healthz`, `/readyz`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `SENTRY_DSN`, `X-Trace-Id`, SourceMap stripping) in `AGENTS.md`, `PROJECT.md`, and `INCIDENT_RESPONSE.md`.
+  - Optional `service:` block in `keel.yml` & `.keel/schema.json` (`health_path`, `ready_path`, `slo`, `observability`) with `keel sync` exporting Prometheus/VictoriaMetrics alert rules to `ops/keel-alert-rules.yml`.
+  - Upgraded `.github/workflows/post-deploy-verify.yml` with optional `ready-url` and PromQL SLO gate (`promql-url`, `promql-query`, `promql-max-value`, `promql-wait-seconds`, `promql_token` secret).
+  - Upgraded `release.yml` with optional zero-dependency Grafana deployment annotations (`GRAFANA_URL`/`GRAFANA_API_TOKEN`) and GlitchTip/Sentry release reporting (`SENTRY_*`).
+- Streamlined 6-command CLI DX (with full v2.x compatibility commands retained):
+  - `keel init [--preset p1,p2]` (auto-detects root languages and GitHub repo), `keel sync [--github] [--dry-run]` (validates `keel.yml`, regenerates workflows, scaffolds missing `<path>/AGENTS.md` module guides, optionally syncs GitHub ruleset), `keel check [--baseline | --prune | --strict-prune] [--only ...] [--probes] [--dry-run]`, `keel notify-test [--route ...] [--dry-run]`, `keel update`, and `keel status` (includes baseline debt counts and `keel.yml` sync drift detection).
+- Extensible Custom GitHub Actions (`actions:` in `keel.yml`):
+  - Declare inline `run` commands or reusable `uses` workflows with optional `dir`, `paths` filtering, `required` (true/false), and `timeout`; wired automatically into `.github/workflows/keel.yml` and the `verify` aggregate gate.
+- Executable Architecture Boundaries (`architecture` component):
+  - Zero-dependency Python3 static import boundary checker supporting Go, TypeScript/JS (with relative path normalization), and Python (`ast`), plus reusable `.github/workflows/architecture.yml`.
+- Extensible Constraints Engine (`ratchets` component):
+  - Supports four constraint types in `keel.yml` (`pattern`, `path-immutable`, `co-change`, `root-guard`) plus reusable `.github/workflows/ratchets.yml`.
+- Reliable Notification Layer (`.github/workflows/notify.yml` + `keel notify-test`):
+  - Exponential backoff retries (network, 5xx, 429), strict Feishu JSON receipt validation (`code == 0` or `StatusCode == 0`), optional Feishu HMAC-SHA256 signing (`FEISHU_SIGN_SECRET`), `ALERT_WEBHOOK_FALLBACK` failover, and GitHub Step Summary receipts.
+  - Unified across default-branch CI failure P0 alerts in `keel.yml` (`notify-failure`), controlled release/rollback alerts in `release.yml`, and synthetic probes in `probes.yml`.
+- Layered AI context, Issue Forms, PR Contract, Single-Gate CI, Controlled Release, and Synthetic Probes:
+  - Project-owned `docs/ARCHITECTURE_MAP.md` (< 50 lines) and module `<path>/AGENTS.md` guides; updated `docs/standards/TESTING.md` and root `AGENTS.md`.
+  - `issue-templates` and `pr-contract` components + reusable `.github/workflows/pr-contract.yml`.
+  - Single `verify` aggregate gate (`aggregate_gate: true`), draft PR skipping (`skip_draft: true`), and reusable `.github/workflows/ci-guards.yml` workflow timeout checks.
+  - Opt-in `release` component (`.github/workflows/release.yml` + `.github/workflows/post-deploy-verify.yml`) and `probes` component (`.github/workflows/probes.yml` reading `probes:` from `keel.yml`).
+
 ## [2.1.2] — 2026-10-08
 
 ### Fixed

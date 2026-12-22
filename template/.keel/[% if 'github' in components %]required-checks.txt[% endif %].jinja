@@ -2,15 +2,31 @@
 [[- 'root' if dir in ['.', './', ''] else dir | replace('./', '') | replace('/', '-') | replace('_', '-') | replace('.', '-') | lower -]]
 [%- endmacro -%]
 [%- set p = (ci_caller_job ~ ' / ') if ci_mode == 'reusable' else '' -%]
+[%- set has_workflow = ('commit-lint' in components) or ('pr-contract' in components) or ('secrets' in components) or ('ratchets' in components) or ('architecture' in components) or (custom_actions | default([])) or ('ci' in components and languages) -%]
 # Status checks required before merging into [[ default_branch ]], applied by
 # `keel github`. One check name per line, exactly as shown on a pull request.
 # Append your own workflow's checks below; they survive `keel update`.
 # Vulnerability audits (*/ vuln, */ audit) are intentionally not required.
+[%- if has_workflow and ci_aggregate_gate %]
+[[ p ]]verify
+[%- elif has_workflow %]
 [%- if 'commit-lint' in components %]
 [[ p ]]commits / pr-title
 [%- endif %]
+[%- if 'pr-contract' in components %]
+[[ p ]]pr-contract / pr-contract
+[%- endif %]
 [%- if 'secrets' in components %]
 [[ p ]]secrets / gitleaks
+[%- endif %]
+[%- if 'ratchets' in components %]
+[[ p ]]ratchets / ratchets
+[%- endif %]
+[%- if 'architecture' in components %]
+[[ p ]]architecture / architecture
+[%- endif %]
+[%- if 'ci' in components %]
+[[ p ]]ci-guards / ci-guards
 [%- endif %]
 [%- if 'ci' in components and 'go' in languages %]
 [%- for m in go_modules %]
@@ -28,5 +44,11 @@
 [%- if 'ci' in components and 'python' in languages %]
 [%- for y in python_projects %]
 [[ p ]]python-[[ slug(y.dir) ]] / check
+[%- endfor %]
+[%- endif %]
+[%- for a in custom_actions | default([]) %]
+[%- if a.required is not defined or a.required %]
+[[ p ]]action-[[ slug(a.name) ]]
+[%- endif %]
 [%- endfor %]
 [%- endif %]

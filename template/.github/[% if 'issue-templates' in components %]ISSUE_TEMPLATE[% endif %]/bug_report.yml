@@ -1,0 +1,30 @@
+name: Bug report
+description: Report broken behaviour with reproduction steps and impact scope
+labels: [bug]
+body:
+  - type: textarea
+    id: symptom
+    attributes:
+      label: Symptom
+      description: What happened, what you expected, and any error messages or logs (no secrets).
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Minimal steps, inputs, or commands to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact scope
+      description: Affected users, modules, environments, and severity (e.g. P0/P1/P2).
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version / environment
+      description: Commit SHA, release tag, OS, browser, or runtime version.

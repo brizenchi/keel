@@ -1,0 +1,33 @@
+name: Feature request
+description: Define the goal, acceptance criteria, and module boundary (not an implementation spec)
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Describe **what** outcome is needed and **where** its boundaries are.
+        Avoid prescribing conflicting implementation plans across teams or agents.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal & problem
+      description: What user or engineering problem does this solve, and why now?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Concrete, verifiable outcomes that define "done" (including key invariants or edge cases).
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: input
+    id: module
+    attributes:
+      label: Module ownership & boundaries
+      description: Primary module/directory and owner (see docs/ARCHITECTURE_MAP.md). Note any explicit non-goals.
+    validations:
+      required: true

@@ -16,6 +16,9 @@ jobs:
   secrets:
     uses: ./.github/workflows/secrets.yml
 
+  ci-guards:
+    uses: ./.github/workflows/ci-guards.yml
+
   template:
     name: template (${{ matrix.os }})
     strategy:
@@ -24,6 +27,7 @@ jobs:
         # macOS runs the CLI under the system bash 3.2.
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

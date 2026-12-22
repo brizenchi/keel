@@ -1,68 +1,61 @@
-# Configuration
+# Configuration (`keel.yml` & Presets)
 
-Answers are stored in `.keel/answers.yml`. Change them with `keel set`,
-`keel add`, `keel remove`, `keel enable`, `keel disable` or `keel config` —
-not by editing the file, which also records the installed version.
+All project configuration lives in a single root file: **`keel.yml`**, backed by
+**`.keel/schema.json`** for IDE autocompletion and validation. Edit `keel.yml`
+and run `keel sync` to update generated workflows and module guides.
 
-| Answer | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `project_name` | string | directory name | Used in documents |
-| `github_repo` | `owner/name` | from `origin` | Used by `keel github`, `SECURITY.md`, docs |
-| `default_branch` | string | `main` | CI triggers and branch rules |
-| `components` | list | all | See [components.md](components.md) |
-| `languages` | list of `go`, `node`, `python` | `[]` | Selects per-language docs, CI jobs and hooks |
-| `go_modules` | list | `[{dir: "."}]` | `{dir, packages?, lint?, lint_version?}` |
-| `node_projects` | list | `[{dir: "."}]` | `{dir, scripts?, node_version?, package_manager?}` |
-| `python_projects` | list | `[{dir: "."}]` | `{dir, python_version?, test_command?}` |
-| `codeowners` | string | `@<owner>` | Default owners in `CODEOWNERS` |
-| `commit_scopes` | list | `[]` | Suggested scopes shown in the Git workflow document |
-| `ci_mode` | `standalone` \| `reusable` | `standalone` | See below |
-| `ci_caller_job` | string | `keel` | Job id that calls `keel.yml` in reusable mode |
+Copier's internal state is stored in `.keel/answers.yml` (managed automatically
+by `keel init`, `keel sync`, and `keel update`).
 
-## Per-module options
+## Built-in presets
 
-### Go (`go_modules`)
+List one or more presets under `presets:` in `keel.yml` (or pass `--preset` to
+`keel init`). Explicit fields in `keel.yml` always override preset defaults.
 
-| Key | Default | |
+| Preset | Effect |
+| --- | --- |
+| `go-backend` | Enables `backend: true`, Go CI checks, SQL string-concat & immutable-migration rules, no production `fmt.Print*`, no test `time.Sleep` |
+| `node-web` | Enables Node/TS CI checks, no production `console.log`, no test `setTimeout` polling |
+| `python-service` | Enables `backend: true`, Python CI checks, SQL string-concat & immutable-migration rules, no production `print()`, no test `time.sleep` |
+| `docker-service` | Multi-stage Dockerfile static checks: final stage requires `HEALTHCHECK` (not `NONE`) and non-root `USER` |
+| `observability` | Blocks high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `trace_id`, `session_id`, `email`, `raw_url`) in Metrics labels + enforces structured logging |
+| `strict-pr` | Enables `issue-templates`, `pr-contract`, and `github.require_issue: true` |
+| `feishu-alerts` | Sets `notify.provider: feishu`, `on_main_fail: p0_prod`, and 5 standard route slots (`p0_prod`, `release_git`, `data_pipeline`, `db_errors`, `ext_api`) + `heartbeat` |
+| `slack-alerts` | Same alert routing with `notify.provider: slack` |
+| `production-service` | Enables opt-in `release` and `probes` components |
+
+## `keel.yml` reference
+
+| Section | Key fields | Meaning |
 | --- | --- | --- |
-| `dir` | — | Module directory (where `go.mod` lives) |
-| `packages` | `./...` | Space-separated patterns for vet, test, lint, govulncheck |
-| `lint` | `true` | Run golangci-lint |
-| `lint_version` | `v2.5.0` | `v1.x` or `v2.x`, matching your `.golangci.yml` format |
+| `version` | `1` | Schema version (required) |
+| `presets` | list of preset names | Built-in presets applied before explicit overrides |
+| `github` | `repo`, `branch`, `require_issue`, `aggregate_gate`, `skip_draft`, `ci_mode`, `ci_caller_job`, `codeowners`, `commit_scopes` | GitHub repository settings, PR issue requirement, single `verify` gate (default `true`), draft skipping (default `true`), standalone vs reusable CI |
+| `components` | list of component names | Enabled components — see [components.md](components.md) |
+| `backend` | `true` \| `false` | Backend / web service standards and SQL rules |
+| `languages` | `go`, `node`, `python` | Per-module/project lists (`dir`, plus language-specific options below) |
+| `actions` | map `<name>: {run \| uses, dir?, paths?, required?, timeout?}` | Extra GitHub Actions rendered as `action-<name>` and wired into `verify` (`required: false` reports status without blocking merge) |
+| `architecture` | `exclude`, `modules: [{path, owner?, summary?}]`, `forbid: [{id, from, import, reason?, enabled?}]` | Static Go/TS/JS/Python import boundary checks and `<path>/AGENTS.md` module guides |
+| `rules` | map `<id>: {type, enabled?, check?, pattern?, include?, exclude?, when?, require?, allow?, reason?}` | Extensible constraints (`pattern`, `path-immutable`, `co-change`, `root-guard`, `dockerfile`) merged over presets; set `{ enabled: false }` to turn off a preset rule |
+| `release` | `health_url`, `expect_status`, `expect_body`, `smoke_cmd` | Default post-deploy verification settings for `.github/workflows/release.yml` (overridable via GitHub Repository Variables) |
+| `service` | `name`, `health_path`, `ready_path`, `slo: {p95_ms, error_rate, window, for, alert_route}`, `observability: {export_alert_rules, grafana_annotations, sentry_release, verify_promql, verify_max_value}` | Optional vendor-agnostic service & observability contract for `keel-stack` and PromQL release verification; `export_alert_rules: true` exports `ops/keel-alert-rules.yml` on `keel sync` |
+| `notify` | `provider`, `on_main_fail`, `retries`, `retry_delay_seconds`, `routes` | Reliable webhook delivery (`feishu` \| `slack` \| `webhook`), default-branch failure route, and secret env mappings |
+| `probes` | `repeat_alert_minutes`, `endpoints`, `vendors` | Declarative synthetic probes (Dead-Man's-Switch with `keel-stack`, or standalone external uptime probes) |
 
-### Node (`node_projects`)
+## Per-language options (`languages:`)
 
-| Key | Default | |
-| --- | --- | --- |
-| `dir` | — | Directory with `package.json` |
-| `scripts` | `lint test build` | Package scripts to run in order; missing ones are skipped |
-| `node_version` | `22` | |
-| `package_manager` | auto | `npm`, `pnpm` or `yarn`; auto prefers the lockfile, npm first |
+- **Go (`languages.go`)**: `{ dir, packages? ("./..."), lint? (true), lint_version? ("v2.5.0") }`
+- **Node (`languages.node`)**: `{ dir, scripts? ("lint test build"), node_version? ("22"), package_manager? ("auto"|"npm"|"pnpm"|"yarn") }`
+- **Python (`languages.python`)**: `{ dir, python_version? ("3.12"), test_command? ("") }`
 
-### Python (`python_projects`)
+## CI modes & gate options
 
-| Key | Default | |
-| --- | --- | --- |
-| `dir` | — | Project directory |
-| `python_version` | `3.12` | |
-| `test_command` | auto | Default runs `pytest` when tests exist |
-
-## CI modes
-
-**standalone** — `.github/workflows/keel.yml` runs on pull requests and pushes
-to the default branch. Required check names look like `go-root / check`.
-
-**reusable** — `keel.yml` only runs when your own workflow calls it, so other
-jobs (a deploy, for example) can depend on it:
-
-```yaml
-jobs:
-  keel:
-    uses: ./.github/workflows/keel.yml
-  deploy:
-    needs: [keel]
-    # …
-```
-
-Required check names are then prefixed with the caller job id, e.g.
-`keel / go-root / check`.
+- **`github.ci_mode: standalone`** (default): `.github/workflows/keel.yml` runs on
+  pull requests (`opened`, `synchronize`, `reopened`, `edited`, `ready_for_review`,
+  `converted_to_draft`) and pushes to `github.branch`.
+- **`github.ci_mode: reusable`**: `keel.yml` triggers only via `workflow_call`,
+  so your own pipeline can declare `needs: [keel]` before deploying.
+- **`github.aggregate_gate: true`** (default): `.keel/required-checks.txt` locks
+  a single check (`verify`, or `<caller> / verify` in reusable mode). Adding or
+  removing languages, components, or custom `actions` never requires editing the
+  GitHub branch ruleset. Set `aggregate_gate: false` to list individual checks.

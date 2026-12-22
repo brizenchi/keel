@@ -2,7 +2,7 @@
 
 # keel
 
-**Engineering standards for any Git repository — installed in one command, tuned per project, upgraded without losing your edits.**
+**One `keel.yml` + built-in presets + 6 commands — GitHub code & notification reliability for any Git repository.**
 
 [![CI](https://github.com/brizenchi/keel/actions/workflows/ci.yml/badge.svg)](https://github.com/brizenchi/keel/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/brizenchi/keel?sort=semver)](https://github.com/brizenchi/keel/releases)
@@ -12,44 +12,142 @@ English · [简体中文](README.zh-CN.md)
 
 </div>
 
-keel gives a repository the boring-but-essential parts of a well-run codebase:
-written standards, CI quality gates, secret scanning, Conventional Commits,
-GitHub branch rules, Dependabot, and rules for AI coding assistants. You pick
-the pieces you want; every generated file stays a plain, editable file in your
-repository.
+keel manages **GitHub-layer code reliability and notification reliability** using
+only the `keel` CLI, Git, native GitHub features (Issues, PRs, Actions, Rulesets,
+Releases, Secrets), and standard webhooks (Feishu, Slack, HTTP) — **zero extra
+third-party SaaS platforms**.
 
-```console
-$ keel init
-? Components to install
-  ◉ docs            standards documents (docs/standards/)
-  ◉ ci              language checks in CI (.github/workflows/keel.yml)
-  ◉ commit-lint     PR titles must follow Conventional Commits (CI)
-  ◉ secrets         secret scanning: gitleaks config + CI job
-  ◉ hooks           local git hooks: secret scan + formatters (lefthook.yml)
-  ◯ ai              AI assistant rules: AGENTS.md, CLAUDE.md, Claude Code hooks
-  …
-? Backend / web service rules: API design, databases, incident response (Y/n)
-? Languages used in this repository  ◉ Go  ◉ Node / TypeScript  ◯ Python
+## One config (`keel.yml`)
+
+```yaml
+# yaml-language-server: $schema=.keel/schema.json
+version: 1
+presets: [go-backend, feishu-alerts]
+
+github:
+  repo: acme/service
+  branch: main
+  require_issue: false
+  aggregate_gate: true
+  skip_draft: true
+
+actions:
+  api-contract:
+    run: npm run test:contract
+    dir: web
+    paths: ["api/**", "web/**"]
+    timeout: 15
+
+architecture:
+  modules:
+    - path: internal/billing
+      owner: "@billing-team"
+      summary: "Invoices and ledger"
+  forbid:
+    - id: no-api-direct-db
+      from: "internal/api/**/*.go"
+      import: ["internal/db/**", "database/sql"]
+      reason: "API handlers must call domain services"
+
+rules:
+  api-client-sync:
+    type: co-change
+    when: ["api/openapi.yaml"]
+    require: ["web/src/api/**"]
+    reason: "Regenerate frontend client in the same PR"
+
+notify:
+  provider: feishu
+  on_main_fail: p0_prod
 ```
+
+`.keel/schema.json` provides instant editor autocompletion and red-squiggle
+validation in VS Code, Cursor, and JetBrains.
+
+## 6 core commands
+
+```bash
+# 1. Initialize with auto-detected languages or explicit presets
+keel init --preset go-backend,feishu-alerts
+
+# 2. Edit keel.yml, then sync workflows, module AGENTS.md & GitHub rulesets
+keel sync --github --dry-run      # drop --dry-run to apply ruleset
+
+# 3. Validate keel.yml + architecture boundaries + constraints (+ legacy baselines)
+keel check                        # --baseline to snapshot debt, --prune to tighten
+keel check --probes --dry-run     # run synthetic probes & preview alert payloads
+
+# 4. End-to-end test Feishu / Slack / HTTP delivery (retries, code==0 receipt, HMAC sign, fallback)
+keel notify-test --route p0_prod --dry-run
+
+# 5. Inspect version, presets, baseline debt & unsynced keel.yml drift
+keel status
+
+# 6. Upgrade keel with three-way merge (preserves keel.yml & .keel/baselines.txt)
+keel update
+```
+
+## Built-in presets
+
+90% of repositories need zero custom rules — pick presets in `keel.yml` or `--preset`:
+
+| Preset | What it enables |
+| --- | --- |
+| `go-backend` | Go checks, backend docs, SQL string-concat & immutable-migration checks, no `fmt.Print*`, no test `time.Sleep` |
+| `node-web` | Node/TS checks, no production `console.log`, no test `setTimeout` polling |
+| `python-service` | Python checks, backend docs, SQL safety & immutable migrations, no `print()`, no test `time.sleep` |
+| `docker-service` | Multi-stage Dockerfile checks: final stage requires `HEALTHCHECK` (not `NONE`) and non-root `USER` |
+| `observability` | Blocks high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `trace_id`, `session_id`, `email`, `raw_url`) in Metrics labels + enforces structured logging |
+| `strict-pr` | `issue-templates`, `pr-contract`, and `github.require_issue: true` |
+| `feishu-alerts` | `notify.provider: feishu`, `on_main_fail: p0_prod`, 5 standard route slots + `heartbeat` |
+| `slack-alerts` | Same alert routing with `notify.provider: slack` |
+| `production-service` | Enables `release` (post-deploy verify + auto-rollback) and `probes` (scheduled GitHub Actions probes / Dead-Man's-Switch) |
+
+Override or disable any preset rule directly in `keel.yml`:
+`rules: { logging-contract-go: { enabled: false } }`.
 
 ## Why keel
 
-- **Choose, don't inherit.** Thirteen independent components. Untick one and
-  its files are never written; disable it later and they are removed.
-- **Yours to edit.** Generated files are ordinary files. `keel update` performs
-  a three-way merge, so local edits survive upgrades and real conflicts are
-  shown like a Git merge. Files such as `PROJECT.md` and `CODEOWNERS` are never
-  touched after the first install.
-- **CI is the gate, not your laptop.** Checks run in GitHub Actions through
-  versioned [reusable workflows](docs/workflows.md). Local hooks only do what
-  must happen before code leaves your machine: secret scanning and formatting.
-- **Git-native.** `keel github` applies a branch ruleset (required checks,
-  squash-only merges, linear history), secret scanning with push protection,
-  Dependabot alerts and private vulnerability reporting — idempotently.
-- **Deterministic.** Installation is template rendering with
-  [Copier](https://copier.readthedocs.io/). No AI is involved; the same answers
-  produce the same files.
-- **Go, Node / TypeScript, Python**, including monorepos with several modules.
+- **GitHub-layer focus, zero SaaS.** Single `verify` aggregate gate (1 check in
+  GitHub ruleset), draft PR skipping, `ci-guards` timeout checks, PR contract &
+  issue forms, and default-branch CI failure alerts.
+- **Extensible by editing YAML.** Add custom GitHub Actions under `actions:`,
+  static Go/TS/Python import prohibitions under `architecture.forbid:`, and
+  `pattern`, `path-immutable`, `co-change`, or `root-guard` rules under `rules:`,
+  then run `keel sync`.
+- **Single monotonic baseline.** `.keel/baselines.txt` holds grandfathered `arch|`
+  and `rule|` debt so legacy repositories adopt immediately (`keel check --baseline`)
+  and debt only goes down (`keel check --prune`).
+- **Reliable notifications.** `.github/workflows/notify.yml` + `keel notify-test`
+  enforce exponential backoff retries, strict Feishu JSON receipt checks
+  (`code == 0` / `StatusCode == 0`), optional Feishu HMAC-SHA256 signing
+  (`FEISHU_SIGN_SECRET`), and `ALERT_WEBHOOK_FALLBACK` failover.
+- **Yours to edit, safe to upgrade.** `keel update` performs a Copier three-way
+  merge while leaving `keel.yml`, `.keel/baselines.txt`, `docs/ARCHITECTURE_MAP.md`,
+  `PROJECT.md`, `CODEOWNERS`, and `<dir>/AGENTS.md` untouched.
+
+## `keel` vs `keel-stack` (Observability Separation)
+
+`keel` manages **GitHub code reliability and vendor-agnostic observability contracts**
+— it never ships Grafana/VictoriaMetrics/Tempo/Loki/GlitchTip Compose stacks or touches
+production servers (those live in a separate `keel-stack` runtime repository). The two
+handshake via three optional, vendor-agnostic contracts:
+
+1. **Contract A (Code -> Stack)**: `docker-service` & `observability` presets enforce
+   Dockerfile `HEALTHCHECK` + non-root `USER`, low-cardinality Metrics labels, `/healthz` + `/readyz`,
+   and standard `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` / `SENTRY_DSN` env vars.
+   Setting `service.observability.export_alert_rules: true` in `keel.yml` makes `keel sync`
+   export Prometheus/VictoriaMetrics alert rules to `ops/keel-alert-rules.yml`.
+2. **Contract B (Release -> Stack)**: on successful release, `.github/workflows/release.yml`
+   optionally posts Grafana deployment annotations (`GRAFANA_URL`/`GRAFANA_API_TOKEN`) and
+   registers GlitchTip/Sentry releases (`SENTRY_*`); skipped automatically when unset.
+3. **Contract C (Stack -> Release)**: `.github/workflows/post-deploy-verify.yml` optionally
+   evaluates a PromQL SLO gate (`promql-url` + `promql-query` <= `promql-max-value`) alongside
+   `/healthz`/`/readyz`, automatically triggering rollback + P0 alert on breach.
+
+When paired with `keel-stack`, the `probes` component serves as an external
+**Dead-Man's-Switch** (monitoring whether the observability stack itself is reachable);
+without `keel-stack`, it provides lightweight external synthetic uptime monitoring.
 
 ## Install
 
@@ -62,75 +160,11 @@ curl -fsSL https://raw.githubusercontent.com/brizenchi/keel/main/install.sh | sh
 This places a single script at `~/.local/bin/keel`. Every project also gets its
 own copy at `.keel/bin/keel`, so teammates can run it without a global install.
 
-## Quick start
-
-```bash
-cd your-repo            # a Git repository with a clean working tree
-keel init               # choose components and answer a few questions
-git diff                # review what was generated
-keel hooks              # install local git hooks (needs lefthook, gitleaks)
-keel github --dry-run   # preview GitHub settings, then run without --dry-run
-git add -A && git commit -m "chore: install keel"
-```
-
-Non-interactive, e.g. in a bootstrap script:
-
-```bash
-keel init --defaults -- \
-  --data 'languages=["go","node"]' \
-  --data 'go_modules=[{"dir": "."}]' \
-  --data 'node_projects=[{"dir": "web"}]'
-```
-
-## Day-to-day
-
-| Task | Command |
-| --- | --- |
-| See what is installed, outdated or missing | `keel status` |
-| Check local tooling | `keel doctor` |
-| Turn components on or off | `keel enable ai` · `keel disable dependabot` |
-| Change an answer | `keel set default_branch=develop` |
-| Add a module to check | `keel add go_modules dir=services/api` |
-| Re-answer everything interactively | `keel config` |
-| Upgrade to the latest release | `keel update` |
-| Validate a commit message | `keel lint-commit -m "feat(api): add search"` |
-
-Every command that changes files requires a clean working tree and ends by
-listing the changed files, so each change is one reviewable diff.
-
-## What you get
-
-| Component | Files | Enforced by |
-| --- | --- | --- |
-| `docs` | `docs/standards/` — Git workflow, code review, code style and error handling, Go / Node / Python, security, testing, CI, onboarding, and a project-owned `PROJECT.md` | review |
-| `backend` | API design, database and incident response documents, plus the matching rules in `AGENTS.md` and the PR template; turn it off for libraries and CLIs | review |
-| `ci` | `.github/workflows/keel.yml` — gofmt/vet/race tests/golangci-lint, package scripts, ruff/pytest, vulnerability audits | GitHub Actions |
-| `commit-lint` | Conventional Commits check of PR titles | GitHub Actions |
-| `secrets` | `.gitleaks.toml` + full-history scan | GitHub Actions, local hook |
-| `hooks` | `lefthook.yml` — secret scan and formatters on commit | git |
-| `github` | `.keel/required-checks.txt` for `keel github` | GitHub ruleset |
-| `pr-template`, `codeowners`, `dependabot`, `security-policy`, `editorconfig`, `gitignore` | the usual repository files | GitHub |
-| `ai` | `AGENTS.md`, `CLAUDE.md`, Claude Code hooks (format edits, block `--no-verify` and force pushes) | the assistant / Claude Code |
-
-Details: [docs/components.md](docs/components.md). All generated files are in English.
-
-## Customising
-
-| You want to… | Do this |
-| --- | --- |
-| Adjust any generated file | Edit it. `keel update` merges around your changes. |
-| Record project conventions | `docs/standards/PROJECT.md` and the *Project-specific rules* section of `AGENTS.md` |
-| Add your own CI checks | Another workflow file; append the check names to `.keel/required-checks.txt`, then `keel github` |
-| Gate a deploy on keel's checks | `keel set ci_mode=reusable`, call `./.github/workflows/keel.yml` from your pipeline and add `needs:` |
-| Change a rule for every project | Fork or contribute to keel, release, then `keel update` in each project |
-
-All answers are documented in [docs/configuration.md](docs/configuration.md).
-
 ## Documentation
 
 - [CLI reference](docs/cli.md)
+- [Configuration (`keel.yml` & presets)](docs/configuration.md)
 - [Components](docs/components.md)
-- [Configuration (answers)](docs/configuration.md)
 - [Reusable workflows](docs/workflows.md)
 - [Migrating from dev-standards 1.x](docs/migration.md)
 

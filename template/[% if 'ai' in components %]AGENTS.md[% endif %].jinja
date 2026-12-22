@@ -1,10 +1,14 @@
 # AGENTS.md
 
 Rules for AI coding assistants (Codex, Claude Code, Cursor, …) working in
-[[ project_name ]]. Subdirectories may add their own `AGENTS.md`; the closest one wins
-on conflict. [% if 'docs' in components %]Full standards: `docs/standards/` — read the linked document before
-working in that area.
-Project architecture and commands: `docs/standards/PROJECT.md`.[% endif %]
+[[ project_name ]].
+
+Context hierarchy (read the smallest layer that answers your question):
+[% if 'docs' in components %]- **Human map**: `docs/ARCHITECTURE_MAP.md` (< 50 lines) — module boundaries, data flow, and owners.
+- **Project setup & commands**: `docs/standards/PROJECT.md`. Full standards: `docs/standards/`.
+[% endif %]- **Module facts**: `<dir>/AGENTS.md` (declared under `architecture.modules` in `keel.yml`
+  and scaffolded by `keel sync`) — local boundaries, invariants, and known traps.
+  Subdirectory `AGENTS.md` files override this root file on conflict.
 
 The sections above "Project-specific rules" are maintained by keel
 (https://github.com/brizenchi/keel) and updated with `keel update`; edit the
@@ -14,9 +18,15 @@ project section freely.
 
 - Pass the request context (cancellation, deadline, trace) through every call down
   to the database and outbound HTTP.
-- Use structured logging with a fixed message and key/value fields; let the logger
-  add `request_id`/`trace_id` from context. Never log secrets, tokens, request bodies
-  or query strings.
+- Use structured JSON logging with a fixed message and key/value fields; inject
+  `trace_id`/`request_id` from context and return `X-Trace-Id` on HTTP responses.
+  Never log secrets, tokens, request bodies or query strings.
+- Observability contract: expose `/healthz` (liveness) and `/readyz` (readiness); configure
+  telemetry strictly through standard env vars (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+  `OTEL_SERVICE_NAME`, optional `SENTRY_DSN`) with zero cloud-vendor SDK lock-in.
+  Never put high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `trace_id`,
+  `session_id`, `email`, `raw_url`) in Metrics labels — put them in Trace Attributes,
+  Log Fields, or Error Tags only.
 - Handle each error once: add context and return it, or handle it at the boundary
   (HTTP handler, consumer, job). Map known errors to responses in one place; unknown
   errors log once at ERROR and return a generic message. [% if 'docs' in components %]→ `docs/standards/CODE_STYLE.md`[% endif %]
@@ -29,9 +39,14 @@ project section freely.
   breaking schema changes. [% if 'docs' in components %]→ `docs/standards/DATABASE.md`[% endif %]
 - Check resource ownership on every read/write; return 404 for other users' resources.
   [% if 'docs' in components %]→ `docs/standards/SECURITY_STANDARD.md`[% endif %]
-[% endif %]- Add or update tests with every behaviour change; a bug fix starts with a failing test.
-  No network access in tests. [% if 'docs' in components %]→ `docs/standards/TESTING.md`[% endif %]
+[% endif %]- Test high-value invariants (parsing, auth/ownership boundaries, persistence & migrations,
+  concurrent state machines, critical-path E2E); avoid brittle mock-heavy tests for trivial
+  glue code. A bug fix starts with a failing test. No network access in tests. [% if 'docs' in components %]→ `docs/standards/TESTING.md`[% endif %]
 - Fake secrets in tests must look fake: `sk_test_not-a-real-key`, `whsec_not-a-real-secret`.
+[%- if 'ratchets' in components or 'architecture' in components %]
+- Keep architecture boundaries and rules clean: run `keel check` when touching production
+  code or tests; never add entries to `.keel/baselines.txt` by hand.
+[%- endif %]
 [%- if 'go' in languages %]
 
 ## Go
@@ -47,6 +62,8 @@ project section freely.
   call `fetch` from components. Show users messages derived from `status`/`reason`, never
   the raw server message; show the request id for 5xx. [% if 'docs' in components %]→ `docs/standards/NODE.md`[% endif %]
 - Browser-exposed env vars (`NEXT_PUBLIC_*`, `VITE_*`) never contain secrets.
+- Upload frontend SourceMaps to Sentry / GlitchTip during release and strip `.map`
+  files before publishing public static assets.
 [%- endif %]
 [%- if 'python' in languages %]
 
@@ -67,13 +84,12 @@ project section freely.
 
 Conventional Commits: `type(scope): subject` (≤ 72 chars) — types
 `feat fix perf refactor docs test build ci chore revert`. The PR title becomes the squash
-commit. [% if 'docs' in components %]→ `docs/standards/GIT_WORKFLOW.md`[% endif %]
+commit. [% if require_linked_issue %]Every PR body must reference an issue (`Closes #123` or a GitHub issue URL). [% endif %][% if 'docs' in components %]→ `docs/standards/GIT_WORKFLOW.md`[% endif %]
 
 ## Before finishing
 
-Run the checks for the parts you changed[% if 'pr-template' in components %] (listed in
-`.github/pull_request_template.md`)[% endif %] and report failures as they are; never claim
-success without running them.
+Run **only the checks relevant to the module or files you changed** locally (leave the full
+cross-repo matrix to CI)[% if 'pr-template' in components %] — see `.github/pull_request_template.md`[% endif %] — and report failures as they are; never claim success without running them.
 
 ## Project-specific rules
 

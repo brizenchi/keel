@@ -1,0 +1,59 @@
+# Reusable: extensible constraints engine enforced against the unified baseline.
+# Reads root keel.yml (merging active presets + custom rules) and .keel/baselines.txt.
+# Supports pattern, path-immutable, co-change, and root-guard constraints.
+name: ratchets
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path to root keel configuration file
+        type: string
+        default: "keel.yml"
+      baseline:
+        description: Path to unified monotonic baseline file
+        type: string
+        default: ".keel/baselines.txt"
+      strict-prune:
+        description: Fail when the baseline contains fixed entries that can be pruned
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ratchets:
+    name: ratchets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run constraint checks
+        env:
+          CONFIG: ${{ inputs.config }}
+          BASELINE: ${{ inputs.baseline }}
+          STRICT_PRUNE: ${{ inputs.strict-prune }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ ! -f "$CONFIG" ]; then
+            echo "skip: $CONFIG not found"
+            exit 0
+          fi
+          args=(--only "schema,rules" --config "$CONFIG" --baseline-file "$BASELINE")
+          if [ "$STRICT_PRUNE" = "true" ]; then
+            args+=(--strict-prune)
+          fi
+          if [ -n "$BASE_REF" ] && git rev-parse --verify "origin/$BASE_REF" >/dev/null 2>&1; then
+            args+=(--base "origin/$BASE_REF")
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            args+=(--base "HEAD~1")
+          fi
+          if [ -x .keel/bin/keel ]; then
+            bash .keel/bin/keel check "${args[@]}"
+          else
+            echo "::error::.keel/bin/keel not found; initialize keel with keel init"
+            exit 1
+          fi

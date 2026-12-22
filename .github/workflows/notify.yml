@@ -1,0 +1,281 @@
+# Reusable: reliable webhook notification delivery (Feishu, Slack, generic HTTP).
+# Features: exponential backoff retries (network/5xx/429), strict Feishu JSON
+# receipt validation (code == 0 or StatusCode == 0), optional Feishu HMAC-SHA256
+# signing, automatic fallback webhook failover, and GitHub Step Summary receipt.
+name: notify
+
+on:
+  workflow_call:
+    inputs:
+      provider:
+        description: Notification format (feishu, slack, or webhook)
+        type: string
+        default: feishu
+      title:
+        description: Short notification headline
+        type: string
+        required: true
+      message:
+        description: Notification body details (Markdown supported)
+        type: string
+        required: true
+      severity:
+        description: Severity tag (P0, P1, P2, INFO)
+        type: string
+        default: P0
+      event:
+        description: Machine-readable event name
+        type: string
+        default: alert
+      color:
+        description: Card header color for Feishu (red, green, orange, blue)
+        type: string
+        default: red
+      retries:
+        description: Maximum delivery attempts per endpoint (exponential backoff)
+        type: number
+        default: 3
+      retry-delay-seconds:
+        description: Initial backoff delay in seconds between retries
+        type: number
+        default: 2
+      fail-on-error:
+        description: Fail this job if all delivery attempts (including fallback) fail
+        type: boolean
+        default: true
+    secrets:
+      webhook_url:
+        description: Primary webhook URL
+        required: false
+      fallback_webhook_url:
+        description: Optional fallback webhook URL used if primary delivery fails
+        required: false
+      feishu_sign_secret:
+        description: Optional Feishu custom bot signing secret (HMAC-SHA256)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    name: notify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Deliver reliable notification
+        env:
+          PROVIDER: ${{ inputs.provider }}
+          TITLE: ${{ inputs.title }}
+          MESSAGE: ${{ inputs.message }}
+          SEVERITY: ${{ inputs.severity }}
+          EVENT: ${{ inputs.event }}
+          COLOR: ${{ inputs.color }}
+          RETRIES: ${{ inputs.retries }}
+          RETRY_DELAY: ${{ inputs.retry-delay-seconds }}
+          FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+          WEBHOOK_URL: ${{ secrets.webhook_url }}
+          FALLBACK_WEBHOOK_URL: ${{ secrets.fallback_webhook_url }}
+          FEISHU_SIGN_SECRET: ${{ secrets.feishu_sign_secret }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          from __future__ import annotations
+          import base64
+          import datetime
+          import hashlib
+          import hmac
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          provider = (os.environ.get("PROVIDER") or "feishu").strip().lower()
+          if provider not in ("feishu", "slack", "webhook"):
+              print(f"::error::Unsupported notify provider: {provider!r} (expected feishu, slack, or webhook)")
+              sys.exit(1)
+
+          primary_url = (os.environ.get("WEBHOOK_URL") or "").strip()
+          fallback_url = (os.environ.get("FALLBACK_WEBHOOK_URL") or "").strip()
+          sign_secret = (os.environ.get("FEISHU_SIGN_SECRET") or "").strip()
+          title = os.environ.get("TITLE", "")
+          message = os.environ.get("MESSAGE", "")
+          severity = os.environ.get("SEVERITY", "P0")
+          event = os.environ.get("EVENT", "alert")
+          color = os.environ.get("COLOR", "red")
+          retries = max(1, int(float(os.environ.get("RETRIES", "3"))))
+          retry_delay = max(0.0, float(os.environ.get("RETRY_DELAY", "2")))
+          fail_on_error = os.environ.get("FAIL_ON_ERROR", "true").lower() == "true"
+          repo = os.environ.get("REPO", "")
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          def write_summary(rows: list[str]) -> None:
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+              if not summary_path:
+                  return
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n### Notification Delivery Receipt\n\n")
+                  fh.write("| Field | Value |\n| --- | --- |\n")
+                  for row in rows:
+                      fh.write(row + "\n")
+
+          if not primary_url and not fallback_url:
+              print("skip: neither webhook_url nor fallback_webhook_url is configured")
+              write_summary([
+                  f"| Provider | `{provider}` |",
+                  "| Status | skipped (no webhook configured) |",
+                  f"| Event | `{event}` |",
+              ])
+              sys.exit(0)
+
+          def build_payload(card_title: str, card_message: str) -> dict[str, object]:
+              if provider == "feishu":
+                  payload: dict[str, object] = {
+                      "msg_type": "interactive",
+                      "card": {
+                          "header": {
+                              "title": {"tag": "plain_text", "content": card_title},
+                              "template": color,
+                          },
+                          "elements": [{"tag": "markdown", "content": card_message}],
+                      },
+                  }
+                  if sign_secret:
+                      ts = str(int(time.time()))
+                      sig_key = f"{ts}\n{sign_secret}".encode("utf-8")
+                      sig = base64.b64encode(hmac.new(sig_key, b"", digestmod=hashlib.sha256).digest()).decode("utf-8")
+                      payload["timestamp"] = ts
+                      payload["sign"] = sig
+                  return payload
+              if provider == "slack":
+                  return {
+                      "text": f"{card_title}\n{card_message}",
+                      "blocks": [
+                          {"type": "header", "text": {"type": "plain_text", "text": card_title[:150]}},
+                          {"type": "section", "text": {"type": "mrkdwn", "text": card_message}},
+                      ],
+                  }
+              return {
+                  "event": event,
+                  "severity": severity,
+                  "repo": repo,
+                  "title": card_title,
+                  "message": card_message,
+                  "timestamp": now_iso,
+              }
+
+          def validate_response(status: int, body: str) -> tuple[bool, bool, str]:
+              # Returns (ok, retryable, detail)
+              if status == 429 or status >= 500:
+                  return False, True, f"HTTP {status}: {body[:200]}"
+              if status < 200 or status >= 300:
+                  return False, False, f"HTTP {status}: {body[:200]}"
+              if provider == "feishu":
+                  try:
+                      parsed = json.loads(body) if body.strip() else {}
+                  except json.JSONDecodeError:
+                      return False, False, f"Feishu returned non-JSON body on HTTP {status}: {body[:200]}"
+                  if not isinstance(parsed, dict):
+                      return False, False, f"Feishu returned unexpected JSON on HTTP {status}: {body[:200]}"
+                  code = parsed.get("code")
+                  status_code = parsed.get("StatusCode")
+                  if code == 0 or status_code == 0:
+                      return True, False, f"HTTP {status} (feishu ok)"
+                  msg = parsed.get("msg") or parsed.get("StatusMessage") or body[:200]
+                  err_code = code if code is not None else status_code
+                  return False, False, f"Feishu error code={err_code}: {msg}"
+              if provider == "slack":
+                  stripped = body.strip()
+                  if stripped.startswith("{"):
+                      try:
+                          parsed = json.loads(stripped)
+                          if isinstance(parsed, dict) and parsed.get("ok") is False:
+                              return False, False, f"Slack error: {parsed.get('error', stripped[:200])}"
+                      except json.JSONDecodeError:
+                          pass
+              return True, False, f"HTTP {status}"
+
+          def send_with_retries(url: str, card_title: str, card_message: str) -> tuple[bool, int, str]:
+              last_detail = ""
+              for attempt in range(1, retries + 1):
+                  payload = build_payload(card_title, card_message)
+                  req = urllib.request.Request(
+                      url,
+                      data=json.dumps(payload).encode("utf-8"),
+                      headers={"Content-Type": "application/json", "User-Agent": "keel-notify/1"},
+                      method="POST",
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=10) as resp:
+                          status = resp.getcode()
+                          body = resp.read().decode("utf-8", errors="replace")
+                  except urllib.error.HTTPError as exc:
+                      status = exc.code
+                      body = exc.read().decode("utf-8", errors="replace")
+                  except Exception as exc:
+                      last_detail = f"network error: {exc}"
+                      print(f"attempt {attempt}/{retries} failed: {last_detail}")
+                      if attempt < retries:
+                          time.sleep(retry_delay * (2 ** (attempt - 1)))
+                      continue
+
+                  ok, retryable, detail = validate_response(status, body)
+                  if ok:
+                      return True, attempt, detail
+                  last_detail = detail
+                  print(f"attempt {attempt}/{retries} failed: {last_detail}")
+                  if retryable and attempt < retries:
+                      time.sleep(retry_delay * (2 ** (attempt - 1)))
+                  elif not retryable:
+                      return False, attempt, last_detail
+              return False, retries, last_detail
+
+          delivered = False
+          used_fallback = False
+          total_attempts = 0
+          final_detail = ""
+
+          if primary_url:
+              ok, attempts, detail = send_with_retries(primary_url, title, message)
+              total_attempts += attempts
+              if ok:
+                  delivered = True
+                  final_detail = detail
+              else:
+                  final_detail = f"primary failed ({detail})"
+                  print(f"::warning::Primary notification delivery failed after {attempts} attempt(s): {detail}")
+
+          if not delivered and fallback_url:
+              used_fallback = True
+              fb_title = f"[FALLBACK] {title}" if primary_url else title
+              fb_msg = (f"{message}\n\n_Primary channel error: {final_detail}_") if primary_url else message
+              ok, attempts, detail = send_with_retries(fallback_url, fb_title, fb_msg)
+              total_attempts += attempts
+              if ok:
+                  delivered = True
+                  final_detail = f"delivered via fallback ({detail})"
+              else:
+                  final_detail = f"{final_detail}; fallback failed ({detail})" if primary_url else f"fallback failed ({detail})"
+
+          write_summary([
+              f"| Provider | `{provider}` |",
+              f"| Severity / Event | `{severity}` / `{event}` |",
+              f"| Signed (Feishu) | `{'yes' if (provider == 'feishu' and sign_secret) else 'no'}` |",
+              f"| Fallback Used | `{'yes' if used_fallback else 'no'}` |",
+              f"| Attempts | `{total_attempts}` |",
+              f"| Status | `{'delivered' if delivered else 'failed'}` |",
+              f"| Detail | {final_detail} |",
+          ])
+
+          if delivered:
+              print(f"Notification delivered ({provider}, attempts={total_attempts}, fallback={used_fallback}): {final_detail}")
+              sys.exit(0)
+
+          msg = f"Notification delivery failed ({provider}): {final_detail}"
+          if fail_on_error:
+              print(f"::error::{msg}")
+              sys.exit(1)
+          print(f"::warning::{msg}")
+          PY

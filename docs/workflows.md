@@ -1,7 +1,8 @@
 # Reusable workflows
 
-The generated `.github/workflows/keel.yml` calls these workflows, and you can
-call them directly from any repository without installing the template:
+The generated `.github/workflows/keel.yml` and `.github/workflows/release.yml`
+call these workflows, and you can call them directly from any repository
+without installing the template:
 
 ```yaml
 jobs:
@@ -23,6 +24,75 @@ jobs:
 Fails unless the title matches `type(scope)!: subject` with a subject of at
 most 72 characters. The title is passed through the environment, never
 interpolated into the script.
+
+## `pr-contract.yml`
+
+| Job | Runs on | Inputs |
+| --- | --- | --- |
+| `pr-contract` | pull requests only | `require-linked-issue` (`false`), `required-sections` (`What and why,Impact and risk`) |
+
+Checks that every required level-2 heading (`## ...`) is present and contains
+substantive content (not empty, HTML comments only, untouched template
+checkboxes, or placeholders like `N/A`, `None`, `TODO`). When
+`require-linked-issue: true`, also requires `Closes/Fixes/Resolves #<number>`
+or a full GitHub issue URL outside HTML comments. Uses Python3 stdlib only,
+with PR text passed through environment variables.
+
+## `ci-guards.yml`
+
+| Job | Inputs |
+| --- | --- |
+| `ci-guards` | `max-timeout-minutes` (`60`), `workflows-dir` (`.github/workflows`) |
+
+Inspects every PR-triggered or reusable workflow file and fails if any runner
+job (`runs-on:`) omits `timeout-minutes` or exceeds `max-timeout-minutes`,
+preventing hung jobs from stalling pull requests for GitHub's 360-minute
+default.
+
+## `ratchets.yml`
+
+| Job | Inputs |
+| --- | --- |
+| `ratchets` | `config` (`keel.yml`), `baseline` (`.keel/baselines.txt`), `strict-prune` (`false`) |
+
+Runs `.keel/bin/keel check --only schema,rules` with full git history so
+preset-merged `pattern`, `path-immutable`, `co-change`, and `root-guard` rules
+are evaluated identically locally and in GitHub Actions against `.keel/baselines.txt`.
+
+## `architecture.yml`
+
+| Job | Inputs |
+| --- | --- |
+| `architecture` | `config` (`keel.yml`), `baseline` (`.keel/baselines.txt`), `strict-prune` (`false`) |
+
+Runs `.keel/bin/keel check --only schema,arch` to statically enforce Go,
+TypeScript/JS, and Python module import boundaries declared under `architecture.forbid`
+in `keel.yml` against `.keel/baselines.txt`.
+
+## `notify.yml`
+
+| Job | Inputs | Secrets |
+| --- | --- | --- |
+| `notify` | `provider` (`feishu` \| `slack` \| `webhook`), `title`, `message`, `severity` (`P0`), `event` (`alert`), `color` (`red`), `retries` (`3`), `retry-delay-seconds` (`2`), `fail-on-error` (`true`) | `webhook_url`, `fallback_webhook_url`, `feishu_sign_secret` |
+
+Reliable zero-dependency Python3 notification delivery used by default-branch CI
+failure alerts (`keel.yml`) and release / rollback notifications (`release.yml`):
+exponential backoff retries (network, 5xx, 429), strict Feishu JSON receipt
+verification (`code == 0` or `StatusCode == 0`), optional Feishu HMAC-SHA256
+signing, automatic fallback failover, and GitHub Step Summary delivery receipts.
+Skips gracefully when no webhook secret is configured.
+
+## `post-deploy-verify.yml`
+
+| Job | Inputs | Secrets |
+| --- | --- | --- |
+| `verify` | `health-url` (`""`), `ready-url` (`""`), `expect-status` (`"200"`), `expect-body` (`""`), `max-latency-ms` (`5000`), `timeout-seconds` (`10`), `retries` (`3`), `retry-interval-seconds` (`5`), `promql-url` (`""`), `promql-query` (`""`), `promql-max-value` (`0.05`), `promql-wait-seconds` (`0`), `smoke-cmd` (`""`), `require-check` (`false`) | `promql_token` |
+
+Runs zero-dependency Python3 HTTP liveness/readiness probes (`/healthz`, `/readyz`),
+an optional Prometheus/VictoriaMetrics PromQL SLO gate (`GET /api/v1/query`, treating
+0 samples on cold services as 0 and failing if any finite sample exceeds
+`promql-max-value`), and/or a custom smoke command. Used by `.github/workflows/release.yml`
+to verify production before promoting a release or automatically rolling back on failure.
 
 ## `secrets.yml`
 
