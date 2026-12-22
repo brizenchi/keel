@@ -54,7 +54,8 @@ ${B}Core commands${N}
   status                         version, presets, rules/actions, baseline debt & sync drift
 
 ${B}Presets${N} ${D}(pass to keel init --preset or list in keel.yml)${N}
-  go-backend · node-web · python-service · strict-pr · feishu-alerts · slack-alerts · production-service
+  go-backend · node-web · python-service · docker-service · observability
+  strict-pr · feishu-alerts · slack-alerts · production-service
 
 ${B}Advanced / compatibility${N}
   doctor | hooks | github | config | components | enable | disable | set | add | remove | lint-commit
@@ -196,7 +197,38 @@ VALID_PRESETS = (
     "feishu-alerts",
     "slack-alerts",
     "production-service",
+    "docker-service",
+    "observability",
 )
+
+DOCKERFILE_GLOBS = [
+    "Dockerfile",
+    "**/Dockerfile",
+    "*.Dockerfile",
+    "**/*.Dockerfile",
+    "Dockerfile.*",
+    "**/Dockerfile.*",
+]
+
+HIGH_CARDINALITY_METRICS_RULE = {
+    "type": "pattern",
+    "enabled": True,
+    "reason": (
+        "High-cardinality IDs (user_id, tenant_id, request_id, trace_id, session_id, email, raw_url) "
+        "must only be placed in Trace Attributes, Log Fields, or Error Tags — "
+        "Metrics may only use low-cardinality labels (e.g. tenant_tier, normalized route)."
+    ),
+    "include": ["**/*.go", "**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"],
+    "exclude": ["**/*_test.go", "**/tests/**", "**/test_*.py", "**/*_test.py", "**/*.test.*", "**/*.spec.*"],
+    "pattern": (
+        r"(?i)(?:New(?:Counter|Histogram|Gauge|Summary)Vec|CounterVec|HistogramVec|GaugeVec|SummaryVec"
+        r"|WithLabelValues|MustCurryWith|WithAttributes|labelNames|\.labels\s*\("
+        r"|(?:Counter|Histogram|Gauge|Summary)\s*\([^)]*\["
+        r"|metric\.[A-Za-z0-9_]+\s*\("
+        r"|(?:counter|histogram|gauge)\.(?:add|record|inc|observe)\s*\()"
+        r".*\b(?:user_?id|tenant_?id|request_?id|trace_?id|session_?id|email|raw_?url)\b"
+    ),
+}
 
 SQL_CONCAT_RULE = {
     "type": "pattern",
@@ -269,6 +301,25 @@ PRESET_RULES: dict[str, dict[str, dict[str, object]]] = {
             "pattern": r"\btime\.sleep\s*\(",
         },
     },
+    "docker-service": {
+        "dockerfile-healthcheck": {
+            "type": "dockerfile",
+            "check": "healthcheck",
+            "enabled": True,
+            "include": DOCKERFILE_GLOBS,
+            "reason": "Dockerfile final stage must declare a HEALTHCHECK (and not HEALTHCHECK NONE).",
+        },
+        "dockerfile-non-root": {
+            "type": "dockerfile",
+            "check": "non-root",
+            "enabled": True,
+            "include": DOCKERFILE_GLOBS,
+            "reason": "Dockerfile final stage must run as a non-root USER (missing USER, USER root, or USER 0 is forbidden).",
+        },
+    },
+    "observability": {
+        "no-high-cardinality-metrics": HIGH_CARDINALITY_METRICS_RULE,
+    },
 }
 
 
@@ -324,7 +375,7 @@ def validate_keel_yml(cfg: dict[str, object], path: str = "keel.yml") -> list[st
     errs: list[str] = []
     allowed_top = {
         "version", "presets", "github", "components", "backend",
-        "languages", "actions", "architecture", "rules", "release", "notify", "probes",
+        "languages", "actions", "architecture", "rules", "release", "service", "notify", "probes",
     }
     for k in cfg.keys():
         if k not in allowed_top:
@@ -459,8 +510,14 @@ def validate_keel_yml(cfg: dict[str, object], path: str = "keel.yml") -> list[st
                     errs.append(f"{path}: 'rules.{rid}' requires 'type' (pattern | path-immutable | co-change | root-guard)")
                     continue
                 nt = norm_rule_type(str(rtype))
-                if nt not in ("pattern", "path-immutable", "co-change", "root-guard"):
+                if nt not in ("pattern", "path-immutable", "co-change", "root-guard", "dockerfile"):
                     errs.append(f"{path}: 'rules.{rid}.type' invalid: {rtype!r}")
+                elif nt == "dockerfile":
+                    chk = r.get("check")
+                    if chk is None and rid not in preset_ids:
+                        errs.append(f"{path}: 'rules.{rid}' (dockerfile) requires 'check' (healthcheck | non-root)")
+                    elif chk is not None and chk not in ("healthcheck", "non-root"):
+                        errs.append(f"{path}: 'rules.{rid}.check' must be 'healthcheck' or 'non-root'")
                 elif nt == "pattern":
                     pat = r.get("pattern")
                     if pat is None and rid not in preset_ids:
@@ -495,6 +552,67 @@ def validate_keel_yml(cfg: dict[str, object], path: str = "keel.yml") -> list[st
                     errs.append(f"{path}: 'notify.routes' must be a mapping")
                 else:
                     effective_routes.update({str(k): str(v) for k, v in rts.items()})
+
+    svc = cfg.get("service")
+    if svc is not None:
+        if not isinstance(svc, dict):
+            errs.append(f"{path}: 'service' must be a mapping")
+        else:
+            allowed_svc = {"name", "health_path", "ready_path", "slo", "observability"}
+            for k in svc.keys():
+                if k not in allowed_svc:
+                    errs.append(f"{path}: unknown key 'service.{k}'")
+            if "name" in svc and (not isinstance(svc["name"], str) or not svc["name"].strip()):
+                errs.append(f"{path}: 'service.name' must be a non-empty string")
+            for pk in ("health_path", "ready_path"):
+                if pk in svc:
+                    pv = svc[pk]
+                    if not isinstance(pv, str) or not pv.startswith("/"):
+                        errs.append(f"{path}: 'service.{pk}' must start with '/' (got {pv!r})")
+            slo = svc.get("slo")
+            if slo is not None:
+                if not isinstance(slo, dict):
+                    errs.append(f"{path}: 'service.slo' must be a mapping")
+                else:
+                    allowed_slo = {"p95_ms", "error_rate", "window", "for", "alert_route"}
+                    for k in slo.keys():
+                        if k not in allowed_slo:
+                            errs.append(f"{path}: unknown key 'service.slo.{k}'")
+                    if "p95_ms" in slo:
+                        v = slo["p95_ms"]
+                        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+                            errs.append(f"{path}: 'service.slo.p95_ms' must be a positive number")
+                    if "error_rate" in slo:
+                        v = slo["error_rate"]
+                        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0 or v > 1:
+                            errs.append(f"{path}: 'service.slo.error_rate' must be > 0 and <= 1")
+                    for dk in ("window", "for"):
+                        if dk in slo:
+                            dv = slo[dk]
+                            if not isinstance(dv, str) or not re.match(r"^[0-9]+(s|m|h|d)$", dv):
+                                errs.append(f"{path}: 'service.slo.{dk}' must be a PromQL duration like '5m' (got {dv!r})")
+                    if "alert_route" in slo:
+                        ar = str(slo["alert_route"])
+                        if ar not in effective_routes:
+                            errs.append(f"{path}: 'service.slo.alert_route' references unknown route {ar!r} (known: {', '.join(sorted(effective_routes))})")
+            obs = svc.get("observability")
+            if obs is not None:
+                if not isinstance(obs, dict):
+                    errs.append(f"{path}: 'service.observability' must be a mapping")
+                else:
+                    allowed_obs = {"export_alert_rules", "grafana_annotations", "sentry_release", "verify_promql", "verify_max_value"}
+                    for k in obs.keys():
+                        if k not in allowed_obs:
+                            errs.append(f"{path}: unknown key 'service.observability.{k}'")
+                    for bk in ("export_alert_rules", "grafana_annotations", "sentry_release"):
+                        if bk in obs and not isinstance(obs[bk], bool):
+                            errs.append(f"{path}: 'service.observability.{bk}' must be a boolean")
+                    if "verify_promql" in obs and not isinstance(obs["verify_promql"], str):
+                        errs.append(f"{path}: 'service.observability.verify_promql' must be a string")
+                    if "verify_max_value" in obs:
+                        mv = obs["verify_max_value"]
+                        if isinstance(mv, bool) or not isinstance(mv, (int, float)) or mv < 0:
+                            errs.append(f"{path}: 'service.observability.verify_max_value' must be a non-negative number")
 
     probes = cfg.get("probes")
     if probes is not None:
@@ -617,9 +735,14 @@ def resolve_effective(cfg: dict[str, object]) -> dict[str, object]:
     for pr in presets:
         for rid, rdef in PRESET_RULES.get(pr, {}).items():
             merged_rules[rid] = dict(rdef)
-    # If no language preset is explicitly listed, apply language-appropriate defaults when ratchets enabled?
-    # Keep it strictly predictable: presets + explicit rules, AND if presets is empty and languages/backend set,
-    # apply matching baseline rules for configured languages so zero-preset repos still get built-in protection.
+    if "observability" in presets:
+        if "go" in languages or not languages:
+            merged_rules.setdefault("logging-contract-go", dict(PRESET_RULES["go-backend"]["logging-contract-go"]))
+        if "node" in languages or not languages:
+            merged_rules.setdefault("logging-contract-node", dict(PRESET_RULES["node-web"]["logging-contract-node"]))
+        if "python" in languages or not languages:
+            merged_rules.setdefault("logging-contract-python", dict(PRESET_RULES["python-service"]["logging-contract-python"]))
+    # If no language preset is explicitly listed, apply language-appropriate defaults when ratchets enabled.
     if not any(p in presets for p in ("go-backend", "node-web", "python-service")):
         if backend:
             merged_rules.setdefault("sql-string-concat", dict(SQL_CONCAT_RULE))
@@ -678,17 +801,46 @@ def resolve_effective(cfg: dict[str, object]) -> dict[str, object]:
         answers["node_projects"] = node_projs
     if py_projs:
         answers["python_projects"] = py_projs
+    svc_raw = dict(cfg.get("service") or {})
+    default_svc_name = str(gh.get("repo", "")).split("/")[-1] if gh.get("repo") else pathlib.Path.cwd().name
+    svc_name = str(svc_raw.get("name") or default_svc_name or "service")
+    slo_raw = dict(svc_raw.get("slo") or {})
+    obs_raw = dict(svc_raw.get("observability") or {})
+    service_resolved = {
+        "name": svc_name,
+        "health_path": str(svc_raw.get("health_path") or "/healthz"),
+        "ready_path": str(svc_raw.get("ready_path") or "/readyz"),
+        "slo": {
+            "p95_ms": float(slo_raw.get("p95_ms", 500)),
+            "error_rate": float(slo_raw.get("error_rate", 0.01)),
+            "window": str(slo_raw.get("window") or "5m"),
+            "for": str(slo_raw.get("for") or "5m"),
+            "alert_route": str(slo_raw.get("alert_route") or "p0_prod"),
+        },
+        "observability": {
+            "export_alert_rules": bool(obs_raw.get("export_alert_rules", False)),
+            "grafana_annotations": bool(obs_raw.get("grafana_annotations", False)),
+            "sentry_release": bool(obs_raw.get("sentry_release", False)),
+            "verify_promql": str(obs_raw.get("verify_promql") or ""),
+            "verify_max_value": str(obs_raw.get("verify_max_value") if obs_raw.get("verify_max_value") is not None else "0.05"),
+        },
+    }
+
     if "release" in comps:
         answers["release_health_url"] = str(rel_cfg.get("health_url") or "")
         answers["release_expect_status"] = str(rel_cfg.get("expect_status") if rel_cfg.get("expect_status") is not None else "200")
         answers["release_expect_body"] = str(rel_cfg.get("expect_body") or "")
         answers["release_smoke_cmd"] = str(rel_cfg.get("smoke_cmd") or "")
+        answers["service_name"] = svc_name
+        answers["release_verify_promql"] = service_resolved["observability"]["verify_promql"]
+        answers["release_verify_max_value"] = service_resolved["observability"]["verify_max_value"]
 
     arch_cfg = dict(cfg.get("architecture") or {})
     return {
         "presets": presets,
         "answers": answers,
         "rules": rules_list,
+        "service": service_resolved,
         "architecture": {
             "exclude": list(arch_cfg.get("exclude") or []),
             "modules": list(arch_cfg.get("modules") or []),
@@ -739,6 +891,88 @@ def scaffold_modules(modules: list[dict[str, object]], dry_run: bool = False) ->
         )
         created.append(str(target))
     return created
+
+
+def render_alert_rules_yaml(eff: dict[str, object]) -> str:
+    svc = eff["service"]
+    name = str(svc["name"])
+    slo = svc["slo"]
+    p95_ms = float(slo["p95_ms"])
+    p95_s = round(p95_ms / 1000.0, 6)
+    err_rate = float(slo["error_rate"])
+    window = str(slo["window"])
+    for_dur = str(slo["for"])
+    route = str(slo["alert_route"])
+    p95_ms_disp = int(p95_ms) if p95_ms.is_integer() else p95_ms
+    doc = {
+        "groups": [
+            {
+                "name": f"keel-{name}-slo",
+                "rules": [
+                    {
+                        "alert": "KeelServiceHighErrorRate",
+                        "expr": (
+                            f"(sum(rate(http_server_requests_total{{service=\"{name}\",status=~\"5..\"}}[{window}])) "
+                            f"/ clamp_min(sum(rate(http_server_requests_total{{service=\"{name}\"}}[{window}])), 1)) > {err_rate}"
+                        ),
+                        "for": for_dur,
+                        "labels": {
+                            "severity": "critical",
+                            "service": name,
+                            "route": route,
+                        },
+                        "annotations": {
+                            "summary": f"High 5xx error rate on {name}",
+                            "description": f"5xx error rate for service {name} exceeded {err_rate} over {window}.",
+                        },
+                    },
+                    {
+                        "alert": "KeelServiceHighLatencyP95",
+                        "expr": (
+                            f"histogram_quantile(0.95, sum by (le) "
+                            f"(rate(http_server_request_duration_seconds_bucket{{service=\"{name}\"}}[{window}]))) > {p95_s}"
+                        ),
+                        "for": for_dur,
+                        "labels": {
+                            "severity": "warning",
+                            "service": name,
+                            "route": route,
+                        },
+                        "annotations": {
+                            "summary": f"High P95 latency on {name}",
+                            "description": f"P95 request latency for service {name} exceeded {p95_ms_disp}ms over {window}.",
+                        },
+                    },
+                ],
+            }
+        ]
+    }
+    header = "# Generated by keel from keel.yml (`service.slo`). Do not edit by hand; run `keel sync`.\n"
+    return header + yaml.safe_dump(doc, sort_keys=False, allow_unicode=False)
+
+
+def sync_alert_rules(eff: dict[str, object], dry_run: bool = False) -> tuple[str, str]:
+    target = pathlib.Path("ops/keel-alert-rules.yml")
+    want = bool(eff["service"]["observability"]["export_alert_rules"])
+    if want:
+        content = render_alert_rules_yaml(eff)
+        if target.is_file() and target.read_text(encoding="utf-8") == content:
+            return "unchanged", str(target)
+        if not dry_run:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        return ("updated" if target.is_file() else "created"), str(target)
+    if target.is_file():
+        head = target.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
+        if head and head[0].startswith("# Generated by keel"):
+            if not dry_run:
+                target.unlink()
+                try:
+                    target.parent.rmdir()
+                except OSError:
+                    pass
+            return "removed", str(target)
+    return "unchanged", str(target)
 
 
 # ---- Reliable notification engine (shared by check --probes and notify-test)
@@ -1129,6 +1363,110 @@ def scan_rules(rules: list[dict[str, object]], files: list[str], base_ref: str, 
                 "snippet": f"root entry '{entry}' is not in root-guard allowlist",
             })
 
+    # 2b. dockerfile rules (multi-stage aware)
+    def parse_dockerfile_final_stage(text: str) -> list[tuple[int, str, str]]:
+        # Returns list of (start_lineno, INSTRUCTION_UPPER, rest_args) for the final FROM stage.
+        instructions: list[tuple[int, str, str]] = []
+        buf = ""
+        start_ln = 0
+        for lineno, raw in enumerate(text.splitlines(), 1):
+            stripped = raw.strip()
+            if not buf:
+                if not stripped or stripped.startswith("#"):
+                    continue
+                start_ln = lineno
+            if stripped.endswith("\\"):
+                buf += stripped[:-1] + " "
+                continue
+            buf += stripped
+            m = re.match(r"^([A-Za-z]+)(?:\s+(.*))?$", buf.strip())
+            if m:
+                instructions.append((start_ln, m.group(1).upper(), (m.group(2) or "").strip()))
+            buf = ""
+        if buf.strip():
+            m = re.match(r"^([A-Za-z]+)(?:\s+(.*))?$", buf.strip())
+            if m:
+                instructions.append((start_ln, m.group(1).upper(), (m.group(2) or "").strip()))
+        last_from_idx = -1
+        for idx, (_, instr, _) in enumerate(instructions):
+            if instr == "FROM":
+                last_from_idx = idx
+        return instructions[last_from_idx + 1:] if last_from_idx >= 0 else instructions
+
+    for rule in enabled:
+        if norm_rule_type(str(rule.get("type", ""))) != "dockerfile":
+            continue
+        rid = str(rule["id"])
+        chk = str(rule.get("check", "")).strip().lower()
+        desc = str(rule.get("reason") or rule.get("message") or rule.get("description") or "")
+        inc = [glob_to_regex(str(p)) for p in (rule.get("include") or DOCKERFILE_GLOBS)]
+        exc = [glob_to_regex(str(p)) for p in (rule.get("exclude") or [])]
+        allow_re = re.compile(r"keel:allow\s+(?:" + re.escape(rid) + r"|all)\b")
+        for rel in files:
+            if match_any(rel, global_ex) or match_any(rel, exc):
+                continue
+            if inc and not match_any(rel, inc):
+                continue
+            p = pathlib.Path(rel)
+            if is_binary(p):
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if allow_re.search(text):
+                continue
+            final_stage = parse_dockerfile_final_stage(text)
+            if chk == "healthcheck":
+                hc_instrs = [(ln, arg) for ln, ins, arg in final_stage if ins == "HEALTHCHECK"]
+                if not hc_instrs:
+                    baselineable.append({
+                        "key": f"rule|{rid}|{rel}|healthcheck#1",
+                        "category": "rule",
+                        "rule": rid,
+                        "path": rel,
+                        "line": 0,
+                        "reason": desc,
+                        "snippet": "final stage is missing HEALTHCHECK instruction",
+                    })
+                else:
+                    last_ln, last_arg = hc_instrs[-1]
+                    if re.match(r"^NONE\b", last_arg, re.I):
+                        baselineable.append({
+                            "key": f"rule|{rid}|{rel}|healthcheck#1",
+                            "category": "rule",
+                            "rule": rid,
+                            "path": rel,
+                            "line": last_ln,
+                            "reason": desc,
+                            "snippet": f"HEALTHCHECK {last_arg} disables container health checks",
+                        })
+            elif chk == "non-root":
+                user_instrs = [(ln, arg) for ln, ins, arg in final_stage if ins == "USER"]
+                if not user_instrs:
+                    baselineable.append({
+                        "key": f"rule|{rid}|{rel}|non-root#1",
+                        "category": "rule",
+                        "rule": rid,
+                        "path": rel,
+                        "line": 0,
+                        "reason": desc,
+                        "snippet": "final stage has no USER instruction (defaults to root)",
+                    })
+                else:
+                    last_ln, last_arg = user_instrs[-1]
+                    user_part = last_arg.strip().strip('"').strip("'").split(":", 1)[0].strip().lower()
+                    if user_part in ("", "root", "0"):
+                        baselineable.append({
+                            "key": f"rule|{rid}|{rel}|non-root#1",
+                            "category": "rule",
+                            "rule": rid,
+                            "path": rel,
+                            "line": last_ln,
+                            "reason": desc,
+                            "snippet": f"final stage runs as root: USER {last_arg}",
+                        })
+
     if not include_diff:
         return baselineable, non_baselineable
 
@@ -1439,10 +1777,15 @@ if mode == "sync-modules":
     cfg_path, dry_str = rest[0], rest[1]
     cfg = load_yaml_file(cfg_path)
     eff = resolve_effective(cfg)
-    created = scaffold_modules(eff["architecture"]["modules"], dry_run=(dry_str == "true"))
+    dry = (dry_str == "true")
+    created = scaffold_modules(eff["architecture"]["modules"], dry_run=dry)
     for p in created:
-        prefix = "would create" if dry_str == "true" else "created"
+        prefix = "would create" if dry else "created"
         print(f"  {prefix} {p}")
+    action, alert_path = sync_alert_rules(eff, dry_run=dry)
+    if action != "unchanged":
+        verb = f"would {action[:-1] if action.endswith('d') else action}" if dry else action
+        print(f"  {verb} {alert_path}")
     sys.exit(0)
 
 if mode == "status-info":
@@ -1492,13 +1835,19 @@ if mode == "status-info":
             if "codeowners" in want["components"] and "codeowners" in want: check_keys.append("codeowners")
             if "commit_scopes" in want: check_keys.append("commit_scopes")
             if "release" in want["components"]:
-                check_keys.extend(["release_health_url", "release_expect_status", "release_expect_body", "release_smoke_cmd"])
+                check_keys.extend([
+                    "release_health_url", "release_expect_status", "release_expect_body", "release_smoke_cmd",
+                    "service_name", "release_verify_promql", "release_verify_max_value",
+                ])
             for k in check_keys:
                 if want.get(k) != ans.get(k):
                     drifted.append(k)
             missing_mods = scaffold_modules(eff["architecture"]["modules"], dry_run=True)
             if missing_mods:
                 drifted.append(f"missing_modules({len(missing_mods)})")
+            alert_action, _ = sync_alert_rules(eff, dry_run=True)
+            if alert_action != "unchanged":
+                drifted.append("alert_rules")
             if drifted:
                 print(f"  sync: DRIFT ({', '.join(drifted)}) — run: keel sync")
             else:

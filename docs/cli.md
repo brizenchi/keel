@@ -34,6 +34,9 @@ Validates root `keel.yml` against the schema, expands active `presets`, updates
   edit `keel.yml` and run `keel sync` immediately, then review one clean `git diff`.
 - Scaffolds missing `<path>/AGENTS.md` guides for every entry in
   `architecture.modules` (never overwrites existing files).
+- When `service.observability.export_alert_rules: true`, generates Prometheus /
+  VictoriaMetrics alerting rules at `ops/keel-alert-rules.yml` (and cleans it up
+  when disabled).
 - With `--github`, also idempotently applies repository settings and the `keel`
   branch ruleset (`--dry-run` previews without changing GitHub).
 

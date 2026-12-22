@@ -3,14 +3,26 @@
 # verification, automatic rollback on failure, and reliable webhook alerting.
 #
 # Repository Variables (Settings -> Secrets and variables -> Actions -> Variables):
-#   POST_DEPLOY_HEALTH_URL      HTTP(S) endpoint probed after deployment
+#   POST_DEPLOY_HEALTH_URL      HTTP(S) liveness endpoint probed after deployment
+#   POST_DEPLOY_READY_URL       optional HTTP(S) readiness endpoint (e.g. /readyz)
 #   POST_DEPLOY_EXPECT_STATUS   comma-separated HTTP status codes (default: 200)
 #   POST_DEPLOY_EXPECT_BODY     optional substring required in health response
 #   POST_DEPLOY_SMOKE_CMD       optional shell command for post-deploy smoke checks
+#   PROMQL_URL                  optional Prometheus/VictoriaMetrics URL for SLO gate
+#   POST_DEPLOY_PROMQL_QUERY    optional PromQL expression (defaults to keel.yml service.observability.verify_promql)
+#   POST_DEPLOY_PROMQL_MAX_VALUE max allowed PromQL value (defaults to keel.yml service.observability.verify_max_value)
+#   POST_DEPLOY_PROMQL_WAIT_SECONDS seconds to wait for metrics ingestion before querying (default: 0)
 #
 # Repository Secrets:
 #   DEPLOY_WEBHOOK_URL          optional webhook called to trigger deployment
 #   ROLLBACK_WEBHOOK_URL        optional webhook called when post-deploy verify fails
+#   PROMQL_TOKEN                optional Bearer token for PROMQL_URL
+#   GRAFANA_URL                 optional Grafana base URL for deployment annotations
+#   GRAFANA_API_TOKEN           optional Grafana service-account token for deployment annotations
+#   SENTRY_URL                  optional Sentry / GlitchTip base URL for release tracking
+#   SENTRY_ORG                  optional Sentry / GlitchTip organization slug
+#   SENTRY_PROJECT              optional Sentry / GlitchTip project slug
+#   SENTRY_AUTH_TOKEN           optional Sentry / GlitchTip auth token
 #   ALERT_WEBHOOK_RELEASE_GIT   optional webhook for release success notifications (falls back to ALERT_WEBHOOK_URL)
 #   ALERT_WEBHOOK_P0_PROD       optional webhook for rollback P0 alerts (falls back to ALERT_WEBHOOK_URL)
 #   ALERT_WEBHOOK_URL           optional default [[ alert_provider ]] webhook
@@ -194,9 +206,16 @@ jobs:
     uses: brizenchi/keel/.github/workflows/post-deploy-verify.yml@v2
     with:
       health-url: ${{ vars.POST_DEPLOY_HEALTH_URL || '[[ release_health_url | default("") ]]' }}
+      ready-url: ${{ vars.POST_DEPLOY_READY_URL }}
       expect-status: ${{ vars.POST_DEPLOY_EXPECT_STATUS || '[[ release_expect_status | default("200") ]]' }}
       expect-body: ${{ vars.POST_DEPLOY_EXPECT_BODY || '[[ release_expect_body | default("") ]]' }}
+      promql-url: ${{ vars.PROMQL_URL }}
+      promql-query: ${{ vars.POST_DEPLOY_PROMQL_QUERY || '[[ release_verify_promql | default("") ]]' }}
+      promql-max-value: ${{ fromJSON(vars.POST_DEPLOY_PROMQL_MAX_VALUE || '[[ release_verify_max_value | default("0.05") ]]') }}
+      promql-wait-seconds: ${{ fromJSON(vars.POST_DEPLOY_PROMQL_WAIT_SECONDS || '0') }}
       smoke-cmd: ${{ vars.POST_DEPLOY_SMOKE_CMD || '[[ release_smoke_cmd | default("") ]]' }}
+    secrets:
+      promql_token: ${{ secrets.PROMQL_TOKEN }}
 
   promote:
     name: promote
@@ -226,6 +245,97 @@ jobs:
             args+=(--prerelease)
           fi
           gh "${args[@]}"
+      - name: Push Grafana deployment annotation
+        env:
+          GRAFANA_URL: ${{ secrets.GRAFANA_URL }}
+          GRAFANA_API_TOKEN: ${{ secrets.GRAFANA_API_TOKEN }}
+          SERVICE_NAME: "[[ service_name | default(project_name) ]]"
+          VERSION: ${{ needs.plan.outputs.version }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          if [ -z "$GRAFANA_URL" ] || [ -z "$GRAFANA_API_TOKEN" ]; then
+            echo "skip: GRAFANA_URL / GRAFANA_API_TOKEN not set"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import time
+          import urllib.request
+
+          url = os.environ["GRAFANA_URL"].strip().rstrip("/") + "/api/annotations"
+          service = os.environ["SERVICE_NAME"]
+          version = os.environ["VERSION"]
+          sha = os.environ["SHA"]
+          release_url = f"{os.environ['SERVER_URL']}/{os.environ['REPO']}/releases/tag/{version}"
+          payload = {
+              "time": int(time.time() * 1000),
+              "tags": ["deploy", service],
+              "text": f"Deploy {service} {version} ({sha}) — {release_url}",
+          }
+          req = urllib.request.Request(
+              url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {os.environ['GRAFANA_API_TOKEN'].strip()}",
+                  "User-Agent": "keel-release/1",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print(f"Grafana annotation posted (status={resp.getcode()})")
+          except Exception as exc:
+              print(f"::warning::Failed to post Grafana deployment annotation: {exc}")
+          PY
+      - name: Report GlitchTip / Sentry release
+        env:
+          SENTRY_URL: ${{ secrets.SENTRY_URL }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$SENTRY_URL" ] || [ -z "$SENTRY_ORG" ] || [ -z "$SENTRY_PROJECT" ] || [ -z "$SENTRY_AUTH_TOKEN" ]; then
+            echo "skip: SENTRY_URL / SENTRY_ORG / SENTRY_PROJECT / SENTRY_AUTH_TOKEN not fully configured"
+            exit 0
+          fi
+          FULL_SHA=$(git rev-parse HEAD)
+          export FULL_SHA
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+
+          base = os.environ["SENTRY_URL"].strip().rstrip("/")
+          org = urllib.parse.quote(os.environ["SENTRY_ORG"].strip(), safe="")
+          url = f"{base}/api/0/organizations/{org}/releases/"
+          payload = {
+              "version": os.environ["VERSION"],
+              "projects": [os.environ["SENTRY_PROJECT"].strip()],
+              "refs": [{"repository": os.environ["REPO"], "commit": os.environ["FULL_SHA"]}],
+          }
+          req = urllib.request.Request(
+              url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {os.environ['SENTRY_AUTH_TOKEN'].strip()}",
+                  "User-Agent": "keel-release/1",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print(f"Sentry/GlitchTip release reported (status={resp.getcode()})")
+          except Exception as exc:
+              print(f"::warning::Failed to report Sentry/GlitchTip release: {exc}")
+          PY
 
   notify-release:
     name: notify-release

@@ -25,7 +25,9 @@
           "strict-pr",
           "feishu-alerts",
           "slack-alerts",
-          "production-service"
+          "production-service",
+          "docker-service",
+          "observability"
         ]
       }
     },
@@ -262,7 +264,12 @@
           "enabled": { "type": "boolean", "default": true },
           "type": {
             "type": "string",
-            "enum": ["pattern", "regex", "path-immutable", "git-diff-immutable", "co-change", "root-guard"]
+            "enum": ["pattern", "regex", "path-immutable", "git-diff-immutable", "co-change", "root-guard", "dockerfile"]
+          },
+          "check": {
+            "type": "string",
+            "enum": ["healthcheck", "non-root"],
+            "description": "Built-in Dockerfile check mode when type is 'dockerfile'."
           },
           "pattern": { "type": "string", "description": "Regular expression for type: pattern." },
           "include": { "type": "array", "items": { "type": "string" } },
@@ -285,6 +292,73 @@
         "expect_status": { "oneOf": [{ "type": "integer" }, { "type": "string" }] },
         "expect_body": { "type": "string" },
         "smoke_cmd": { "type": "string" }
+      }
+    },
+    "service": {
+      "type": "object",
+      "description": "Optional vendor-agnostic service health, SLO, and observability contract (consumed by keel-stack and release post-deploy verification).",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Logical service name matching OTEL_SERVICE_NAME (defaults to repository/project name)."
+        },
+        "health_path": {
+          "type": "string",
+          "pattern": "^/",
+          "default": "/healthz",
+          "description": "Liveness probe HTTP path (must start with '/')."
+        },
+        "ready_path": {
+          "type": "string",
+          "pattern": "^/",
+          "default": "/readyz",
+          "description": "Readiness probe HTTP path (must start with '/')."
+        },
+        "slo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "p95_ms": { "type": "number", "exclusiveMinimum": 0, "default": 500 },
+            "error_rate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.01 },
+            "window": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" },
+            "for": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" },
+            "alert_route": { "type": "string", "default": "p0_prod" }
+          }
+        },
+        "observability": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "export_alert_rules": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, `keel sync` exports Prometheus/VictoriaMetrics alerting rules to ops/keel-alert-rules.yml."
+            },
+            "grafana_annotations": {
+              "type": "boolean",
+              "default": false,
+              "description": "Push Grafana deployment annotations on successful release when GRAFANA_URL & GRAFANA_API_TOKEN are set."
+            },
+            "sentry_release": {
+              "type": "boolean",
+              "default": false,
+              "description": "Report release to GlitchTip/Sentry when SENTRY_* secrets are set."
+            },
+            "verify_promql": {
+              "type": "string",
+              "default": "",
+              "description": "Optional PromQL expression evaluated during post-deploy verification."
+            },
+            "verify_max_value": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0.05,
+              "description": "Maximum allowed sample value for verify_promql before triggering automatic rollback."
+            }
+          }
+        }
       }
     },
     "notify": {

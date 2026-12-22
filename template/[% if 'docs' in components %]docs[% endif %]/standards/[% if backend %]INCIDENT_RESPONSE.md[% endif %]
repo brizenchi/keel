@@ -31,10 +31,10 @@ detect → assess severity → mitigate → diagnose → fix → confirm recover
 | Abnormal traffic | rate-limit or block the source at the edge |
 
 ### 3. Diagnose
-1. **Metrics**: when did error rate and latency change? Which endpoint? Does it line up with a release or an external dependency?
-2. **Traces**: find failing or slow requests and see which step went wrong.
-3. **Logs**: read the detailed error for that request.
-4. For user reports, ask for the request ID (`X-Request-ID`) to go straight to that request.
+1. **Metrics**: when did error rate and latency change? Check Grafana deployment annotations and low-cardinality `service` SLO panels (alert rules exported from `keel.yml` to `ops/keel-alert-rules.yml`).
+2. **Traces**: find failing or slow requests and see which step went wrong (exported via standard `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME`).
+3. **Logs**: filter JSON structured logs by `trace_id` for the failing request.
+4. For user reports, ask for `X-Trace-Id` (or `X-Request-ID`) from the HTTP response header to jump straight to the trace and logs.
 
 ### 4. Fix and confirm
 - Follow the [hotfix process](./GIT_WORKFLOW.md#hotfixes).

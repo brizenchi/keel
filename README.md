@@ -96,10 +96,12 @@ keel update
 | `go-backend` | Go checks, backend docs, SQL string-concat & immutable-migration checks, no `fmt.Print*`, no test `time.Sleep` |
 | `node-web` | Node/TS checks, no production `console.log`, no test `setTimeout` polling |
 | `python-service` | Python checks, backend docs, SQL safety & immutable migrations, no `print()`, no test `time.sleep` |
+| `docker-service` | Multi-stage Dockerfile checks: final stage requires `HEALTHCHECK` (not `NONE`) and non-root `USER` |
+| `observability` | Blocks high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `trace_id`, `session_id`, `email`, `raw_url`) in Metrics labels + enforces structured logging |
 | `strict-pr` | `issue-templates`, `pr-contract`, and `github.require_issue: true` |
 | `feishu-alerts` | `notify.provider: feishu`, `on_main_fail: p0_prod`, 5 standard route slots + `heartbeat` |
 | `slack-alerts` | Same alert routing with `notify.provider: slack` |
-| `production-service` | Enables `release` (post-deploy verify + auto-rollback) and `probes` (scheduled GitHub Actions probes) |
+| `production-service` | Enables `release` (post-deploy verify + auto-rollback) and `probes` (scheduled GitHub Actions probes / Dead-Man's-Switch) |
 
 Override or disable any preset rule directly in `keel.yml`:
 `rules: { logging-contract-go: { enabled: false } }`.
@@ -123,6 +125,29 @@ Override or disable any preset rule directly in `keel.yml`:
 - **Yours to edit, safe to upgrade.** `keel update` performs a Copier three-way
   merge while leaving `keel.yml`, `.keel/baselines.txt`, `docs/ARCHITECTURE_MAP.md`,
   `PROJECT.md`, `CODEOWNERS`, and `<dir>/AGENTS.md` untouched.
+
+## `keel` vs `keel-stack` (Observability Separation)
+
+`keel` manages **GitHub code reliability and vendor-agnostic observability contracts**
+— it never ships Grafana/VictoriaMetrics/Tempo/Loki/GlitchTip Compose stacks or touches
+production servers (those live in a separate `keel-stack` runtime repository). The two
+handshake via three optional, vendor-agnostic contracts:
+
+1. **Contract A (Code -> Stack)**: `docker-service` & `observability` presets enforce
+   Dockerfile `HEALTHCHECK` + non-root `USER`, low-cardinality Metrics labels, `/healthz` + `/readyz`,
+   and standard `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` / `SENTRY_DSN` env vars.
+   Setting `service.observability.export_alert_rules: true` in `keel.yml` makes `keel sync`
+   export Prometheus/VictoriaMetrics alert rules to `ops/keel-alert-rules.yml`.
+2. **Contract B (Release -> Stack)**: on successful release, `.github/workflows/release.yml`
+   optionally posts Grafana deployment annotations (`GRAFANA_URL`/`GRAFANA_API_TOKEN`) and
+   registers GlitchTip/Sentry releases (`SENTRY_*`); skipped automatically when unset.
+3. **Contract C (Stack -> Release)**: `.github/workflows/post-deploy-verify.yml` optionally
+   evaluates a PromQL SLO gate (`promql-url` + `promql-query` <= `promql-max-value`) alongside
+   `/healthz`/`/readyz`, automatically triggering rollback + P0 alert on breach.
+
+When paired with `keel-stack`, the `probes` component serves as an external
+**Dead-Man's-Switch** (monitoring whether the observability stack itself is reachable);
+without `keel-stack`, it provides lightweight external synthetic uptime monitoring.
 
 ## Install
 

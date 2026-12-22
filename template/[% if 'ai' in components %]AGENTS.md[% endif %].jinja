@@ -18,9 +18,15 @@ project section freely.
 
 - Pass the request context (cancellation, deadline, trace) through every call down
   to the database and outbound HTTP.
-- Use structured logging with a fixed message and key/value fields; let the logger
-  add `request_id`/`trace_id` from context. Never log secrets, tokens, request bodies
-  or query strings.
+- Use structured JSON logging with a fixed message and key/value fields; inject
+  `trace_id`/`request_id` from context and return `X-Trace-Id` on HTTP responses.
+  Never log secrets, tokens, request bodies or query strings.
+- Observability contract: expose `/healthz` (liveness) and `/readyz` (readiness); configure
+  telemetry strictly through standard env vars (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+  `OTEL_SERVICE_NAME`, optional `SENTRY_DSN`) with zero cloud-vendor SDK lock-in.
+  Never put high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `trace_id`,
+  `session_id`, `email`, `raw_url`) in Metrics labels — put them in Trace Attributes,
+  Log Fields, or Error Tags only.
 - Handle each error once: add context and return it, or handle it at the boundary
   (HTTP handler, consumer, job). Map known errors to responses in one place; unknown
   errors log once at ERROR and return a generic message. [% if 'docs' in components %]→ `docs/standards/CODE_STYLE.md`[% endif %]
@@ -56,6 +62,8 @@ project section freely.
   call `fetch` from components. Show users messages derived from `status`/`reason`, never
   the raw server message; show the request id for 5xx. [% if 'docs' in components %]→ `docs/standards/NODE.md`[% endif %]
 - Browser-exposed env vars (`NEXT_PUBLIC_*`, `VITE_*`) never contain secrets.
+- Upload frontend SourceMaps to Sentry / GlitchTip during release and strip `.map`
+  files before publishing public static assets.
 [%- endif %]
 [%- if 'python' in languages %]
 

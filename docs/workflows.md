@@ -84,14 +84,15 @@ Skips gracefully when no webhook secret is configured.
 
 ## `post-deploy-verify.yml`
 
-| Job | Inputs |
-| --- | --- |
-| `verify` | `health-url` (`""`), `expect-status` (`"200"`), `expect-body` (`""`), `max-latency-ms` (`5000`), `timeout-seconds` (`10`), `retries` (`3`), `retry-interval-seconds` (`5`), `smoke-cmd` (`""`), `require-check` (`false`) |
+| Job | Inputs | Secrets |
+| --- | --- | --- |
+| `verify` | `health-url` (`""`), `ready-url` (`""`), `expect-status` (`"200"`), `expect-body` (`""`), `max-latency-ms` (`5000`), `timeout-seconds` (`10`), `retries` (`3`), `retry-interval-seconds` (`5`), `promql-url` (`""`), `promql-query` (`""`), `promql-max-value` (`0.05`), `promql-wait-seconds` (`0`), `smoke-cmd` (`""`), `require-check` (`false`) | `promql_token` |
 
-Runs a zero-dependency Python3 HTTP health probe (status code, response body
-substring, latency threshold, retries) and/or a custom smoke command. Used by
-the generated `.github/workflows/release.yml` to verify production before
-promoting a GitHub Release or automatically rolling back on failure.
+Runs zero-dependency Python3 HTTP liveness/readiness probes (`/healthz`, `/readyz`),
+an optional Prometheus/VictoriaMetrics PromQL SLO gate (`GET /api/v1/query`, treating
+0 samples on cold services as 0 and failing if any finite sample exceeds
+`promql-max-value`), and/or a custom smoke command. Used by `.github/workflows/release.yml`
+to verify production before promoting a release or automatically rolling back on failure.
 
 ## `secrets.yml`
 

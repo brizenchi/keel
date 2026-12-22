@@ -90,10 +90,12 @@ keel update
 | `go-backend` | Go 检查 + 后端规范 + SQL 拼接/历史 migration 禁改 + 禁生产 `fmt.Print*` + 禁测试 `time.Sleep` |
 | `node-web` | Node/TS 检查 + 禁生产 `console.log` + 禁测试 `setTimeout` 轮询 |
 | `python-service` | Python 检查 + 后端规范 + SQL 拼接/历史 migration 禁改 + 禁生产 `print(` + 禁测试 `time.sleep` |
+| `docker-service` | 多阶段 Dockerfile 静态检查：末阶段必须声明 `HEALTHCHECK`（非 `NONE`）与非 root `USER` |
+| `observability` | 拦截高基数 Metrics 标签（`user_id`/`tenant_id`/`request_id`/`trace_id`/`session_id`/`email`/`raw_url`）+ 强制结构化日志 |
 | `strict-pr` | 开启 `issue-templates`、`pr-contract` 与 `github.require_issue: true` |
 | `feishu-alerts` | `notify.provider: feishu` + `main` 失败告警 + 5 个标准飞书分群槽位 + `heartbeat` |
 | `slack-alerts` | 同上，切换 `notify.provider: slack` |
-| `production-service` | 开启 `release`（后置健康验收 + 失败自动回滚）与 `probes`（定时拨测） |
+| `production-service` | 开启 `release`（后置健康/PromQL 验收 + 失败自动回滚）与 `probes`（定时拨测 / Dead-Man's-Switch） |
 
 在 `keel.yml` 里可随时关闭单条预设规则：`rules: { logging-contract-go: { enabled: false } }`。
 
@@ -103,6 +105,16 @@ keel update
 - **可执行架构边界 + 4 类约束引擎**：跨 Go / TS / JS / Python 静态 import 越界拦截，以及 `pattern`、`path-immutable`、`co-change`（PR 联动变更）、`root-guard`（根目录防污染白名单），统一使用单一 `.keel/baselines.txt` 单调基线。
 - **通知不丢、不静默失败、不刷屏**：`.github/workflows/notify.yml` 与 `keel notify-test` 提供指数退避重试、飞书响应 JSON `code == 0` / `StatusCode == 0` 严校、可选 HMAC-SHA256 加签与 `ALERT_WEBHOOK_FALLBACK` 兜底，贯通 CI 失败、发版回滚与定时拨测。
 - **完全向后兼容**：保留 v2 原有 `doctor` / `hooks` / `github` / `config` / `enable` / `disable` / `set` / `lint-commit` 兼容命令，以及老版本 `keel update` 三方合并升级路径。生成的模板文件均为英文。
+
+## `keel` 与 `keel-stack` 双仓职责边界
+
+`keel` 只管理 **GitHub 层代码质量、发版门禁与可观测接入契约**，绝不包含 Grafana / VictoriaMetrics / Tempo / Loki / GlitchTip / OTel Collector 等服务端部署模板，也不触碰生产服务器运维（这些全部归属独立的运行态可观测底座 `keel-stack`）。两仓通过 3 项标准、vendor-agnostic、默认可选的契约握手：
+
+1. **契约 A（代码 → 底座）**：`docker-service` 与 `observability` 预设静态约束 Dockerfile（`HEALTHCHECK` + 非 root `USER`）、低基数 Metrics、`/healthz` + `/readyz` 以及标准环境变量 `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` / `SENTRY_DSN`；在 `keel.yml` 开启 `service.observability.export_alert_rules: true` 后，`keel sync` 自动导出 `ops/keel-alert-rules.yml` 供 `keel-stack` 直接挂载。
+2. **契约 B（发版 → 底座）**：发版成功后，`release.yml` 可选推送 Grafana 上线竖线 Annotation（`GRAFANA_URL`/`GRAFANA_API_TOKEN`）及上报 GlitchTip/Sentry Release（`SENTRY_*`），未配 Secret 自动跳过。
+3. **契约 C（底座 → 发版）**：`post-deploy-verify.yml` 支持在 `/healthz` / `/readyz` 之外可选查询 Prometheus/VictoriaMetrics PromQL 指标（`promql-url` + `promql-query`），超阈值自动判定验收失败并触发回滚与 P0 告警。
+
+`probes` 组件在接入 `keel-stack` 时作为外部 **Dead-Man's-Switch（死手开关，监控观测底座自身是否失联）**，未部署 `keel-stack` 时作为轻量外网探活保底。
 
 ## 安装
 

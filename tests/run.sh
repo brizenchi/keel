@@ -157,6 +157,8 @@ check "production-service enables release and probes" "[ -f '$d/.github/workflow
 check "ARCHITECTURE_MAP.md is under 50 lines" "[ \"\$(wc -l < '$d/docs/ARCHITECTURE_MAP.md' | tr -d ' ')\" -lt 50 ]"
 check "release.yml calls post-deploy-verify@v2 and notify@v2" \
   "grep -q 'post-deploy-verify.yml@v2' '$d/.github/workflows/release.yml' && grep -q 'notify.yml@v2' '$d/.github/workflows/release.yml' && grep -q 'cancel-in-progress: false' '$d/.github/workflows/release.yml'"
+check "release.yml includes Grafana annotation and Sentry/GlitchTip release hooks" \
+  "grep -q 'Push Grafana deployment annotation' '$d/.github/workflows/release.yml' && grep -q 'Report GlitchTip / Sentry release' '$d/.github/workflows/release.yml'"
 check "probes.yml calls keel check --probes" "grep -q 'keel check' '$d/.github/workflows/probes.yml' && grep -q 'keel.yml' '$d/.github/workflows/probes.yml'"
 lint_output "$d"
 commit_all "$d"
@@ -459,6 +461,129 @@ printf 'print("allowed when overridden")\n' > "$d/src/domain/ok_print.py"
 check "keel.yml override disables single preset rule" "(cd '$d' && keel check >/dev/null)"
 rm "$d/src/domain/ok_print.py"
 
+# ---------------------------------------------------------------- docker-service, observability & service alert-rule export
+
+echo "== docker-service, observability presets & service contract"
+d=$(new_repo obstest)
+(cd "$d" && keel init --preset go-backend,docker-service,observability,feishu-alerts,production-service >/dev/null); commit_all "$d"
+
+# Multi-stage Dockerfile: missing HEALTHCHECK & USER in final stage (builder stage USER does not count)
+cat > "$d/Dockerfile" <<'DOCKER'
+FROM golang:1.22 AS builder
+USER builder
+RUN go build -o /app ./...
+
+FROM alpine:3.20
+COPY --from=builder /app /app
+ENTRYPOINT ["/app"]
+DOCKER
+commit_all "$d"
+check "docker-service blocks missing HEALTHCHECK and missing non-root USER in final stage" "! (cd '$d' && keel check >/dev/null 2>&1)"
+
+# HEALTHCHECK NONE & USER root blocked
+cat > "$d/Dockerfile" <<'DOCKER'
+FROM alpine:3.20
+HEALTHCHECK NONE
+USER 0:0
+ENTRYPOINT ["/app"]
+DOCKER
+check "docker-service blocks HEALTHCHECK NONE and USER 0:0" "! (cd '$d' && keel check >/dev/null 2>&1)"
+
+# Baseline legacy Dockerfile debt -> passes -> fix Dockerfile -> prune tightens
+commit_all "$d"
+(cd "$d" && keel check --baseline >/dev/null)
+check "docker-service baseline records 2 Dockerfile violations" "[ \"\$(grep -c '^rule|dockerfile-' '$d/.keel/baselines.txt')\" = 2 ]"
+check "docker-service check passes after --baseline" "(cd '$d' && keel check >/dev/null)"
+cat > "$d/Dockerfile" <<'DOCKER'
+FROM golang:1.22 AS builder
+WORKDIR /src
+RUN go build -o /app ./...
+
+FROM alpine:3.20
+RUN adduser -D appuser
+USER appuser
+HEALTHCHECK --interval=30s CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+ENTRYPOINT ["/app"]
+DOCKER
+check "docker-service --strict-prune fails after Dockerfile fixed" "! (cd '$d' && keel check --strict-prune >/dev/null 2>&1)"
+(cd "$d" && keel check --prune >/dev/null)
+check "docker-service --prune removes fixed Dockerfile entries" "[ \"\$(grep -c '^rule|dockerfile-' '$d/.keel/baselines.txt')\" = 0 ]"
+check "compliant multi-stage Dockerfile passes keel check" "(cd '$d' && keel check --strict-prune >/dev/null)"
+
+# Observability preset: high-cardinality metrics blocked, low-cardinality & trace attributes allowed
+mkdir -p "$d/internal/metrics"
+cat > "$d/internal/metrics/good.go" <<'GO'
+package metrics
+func Good() {
+	_ = prometheus.NewCounterVec(opts, []string{"tenant_tier", "route"})
+	span.SetAttributes(attribute.String("user_id", uid))
+	slog.InfoContext(ctx, "ok", "user_id", uid, "trace_id", tid)
+}
+GO
+check "observability allows low-cardinality metrics, trace attributes, and log fields" "(cd '$d' && keel check >/dev/null)"
+
+cat > "$d/internal/metrics/bad.go" <<'GO'
+package metrics
+func Bad() {
+	_ = prometheus.NewCounterVec(opts, []string{"tenant_id", "route"})
+}
+GO
+check "observability blocks high-cardinality tenant_id in Prometheus CounterVec" "! (cd '$d' && keel check >/dev/null 2>&1)"
+cat > "$d/internal/metrics/bad.go" <<'GO'
+package metrics
+func Bad2() {
+	counter.Add(ctx, 1, metric.WithAttributes(attribute.String("user_id", uid)))
+}
+GO
+check "observability blocks high-cardinality user_id in OTel metric.WithAttributes" "! (cd '$d' && keel check >/dev/null 2>&1)"
+rm "$d/internal/metrics/bad.go"
+commit_all "$d"
+
+# Service schema validation (invalid paths/SLO/route rejected)
+cat >> "$d/keel.yml" <<'YAML'
+service:
+  name: billing-api
+  health_path: healthz
+  slo:
+    p95_ms: 0
+    error_rate: 1.5
+    alert_route: nonexistent_route
+YAML
+check "keel check rejects invalid service health_path, slo, and alert_route" "! (cd '$d' && keel check >/dev/null 2>&1)"
+
+# Valid service block with export_alert_rules: true -> status sees drift -> sync exports ops/keel-alert-rules.yml
+(cd "$d" && git checkout -- keel.yml)
+cat >> "$d/keel.yml" <<'YAML'
+service:
+  name: billing-api
+  health_path: /healthz
+  ready_path: /readyz
+  slo:
+    p95_ms: 250
+    error_rate: 0.02
+    window: 5m
+    for: 5m
+    alert_route: p0_prod
+  observability:
+    export_alert_rules: true
+    grafana_annotations: true
+    sentry_release: true
+    verify_promql: 'sum(rate(http_server_requests_total{service="billing-api",status=~"5.."}[5m]))'
+    verify_max_value: 0.02
+YAML
+out=$(cd "$d" && keel status)
+check "status detects alert_rules drift before keel sync" "grep -q 'alert_rules' <<<\"\$out\""
+(cd "$d" && keel sync >/dev/null)
+check "keel sync exports ops/keel-alert-rules.yml" "[ -f '$d/ops/keel-alert-rules.yml' ]"
+check "exported alert rules contain valid Prometheus SLO rules" \
+  "python3 -c 'import yaml, sys; d=yaml.safe_load(open(sys.argv[1])); names=[r[\"alert\"] for r in d[\"groups\"][0][\"rules\"]]; assert names==[\"KeelServiceHighErrorRate\",\"KeelServiceHighLatencyP95\"]; assert \"> 0.25\" in d[\"groups\"][0][\"rules\"][1][\"expr\"]; assert d[\"groups\"][0][\"rules\"][0][\"labels\"][\"service\"]==\"billing-api\"' '$d/ops/keel-alert-rules.yml'"
+check "keel sync wires verify_promql into release.yml" "grep -q 'billing-api' '$d/.github/workflows/release.yml'"
+lint_output "$d"
+commit_all "$d"
+sed -i.bak 's/export_alert_rules: true/export_alert_rules: false/' "$d/keel.yml" && rm "$d/keel.yml.bak"
+(cd "$d" && keel sync >/dev/null)
+check "disabling export_alert_rules removes ops/keel-alert-rules.yml" "[ ! -e '$d/ops/keel-alert-rules.yml' ]"
+
 # ---------------------------------------------------------------- pr-contract, guard.sh, ci-guards
 
 echo "== pr-contract, guard.sh & ci-guards"
@@ -510,12 +635,32 @@ check "ci-guards rejects PR runner job missing timeout-minutes" \
 echo "== probes, post-deploy-verify & reliable notify (retries, Feishu code!=0, HMAC, fallback)"
 srv_port_file="$work/srv.port"
 python3 - "$srv_port_file" <<'PY' &
-import base64, hashlib, hmac, http.server, json, socketserver, sys
+import base64, hashlib, hmac, http.server, json, socketserver, sys, urllib.parse
 flaky_calls = {"count": 0}
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/healthz":
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path in ("/healthz", "/readyz"):
             self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
+        elif parsed.path == "/api/v1/query":
+            q = urllib.parse.parse_qs(parsed.query).get("query", [""])[0]
+            if q == "low_err":
+                self.send_response(200); self.end_headers()
+                self.wfile.write(b'{"status":"success","data":{"resultType":"vector","result":[{"metric":{"service":"api"},"value":[1700000000,"0.01"]}]}}')
+            elif q == "high_err":
+                self.send_response(200); self.end_headers()
+                self.wfile.write(b'{"status":"success","data":{"resultType":"vector","result":[{"metric":{"service":"api"},"value":[1700000000,"0.12"]}]}}')
+            elif q == "empty_cold":
+                self.send_response(200); self.end_headers()
+                self.wfile.write(b'{"status":"success","data":{"resultType":"vector","result":[]}}')
+            elif q == "auth_check":
+                if self.headers.get("Authorization") == "Bearer secret-prom-token":
+                    self.send_response(200); self.end_headers()
+                    self.wfile.write(b'{"status":"success","data":{"resultType":"scalar","result":[1700000000,"0.0"]}}')
+                else:
+                    self.send_response(401); self.end_headers(); self.wfile.write(b'unauthorized')
+            else:
+                self.send_response(400); self.end_headers(); self.wfile.write(b'{"status":"error","error":"bad query"}')
         else:
             self.send_response(503); self.end_headers(); self.wfile.write(b'{"status":"down"}')
     def do_POST(self):
@@ -554,10 +699,23 @@ srv_port=$(cat "$srv_port_file")
 
 pdv_script="$work/post_deploy_verify.py"
 extract_workflow_python "$repo/.github/workflows/post-deploy-verify.yml" "HTTP health probe" > "$pdv_script"
-check "post-deploy-verify passes on healthy endpoint" \
-  "HEALTH_URL='http://127.0.0.1:$srv_port/healthz' EXPECT_STATUS=200 EXPECT_BODY='\"status\":\"ok\"' MAX_LATENCY_MS=5000 TIMEOUT_SECONDS=5 RETRIES=1 RETRY_INTERVAL=0 python3 '$pdv_script' >/dev/null"
+check "post-deploy-verify passes on healthy /healthz and /readyz" \
+  "HEALTH_URL='http://127.0.0.1:$srv_port/healthz' READY_URL='http://127.0.0.1:$srv_port/readyz' EXPECT_STATUS=200 EXPECT_BODY='\"status\":\"ok\"' MAX_LATENCY_MS=5000 TIMEOUT_SECONDS=5 RETRIES=1 RETRY_INTERVAL=0 python3 '$pdv_script' >/dev/null"
 check "post-deploy-verify fails on unhealthy endpoint" \
   "! HEALTH_URL='http://127.0.0.1:$srv_port/down' EXPECT_STATUS=200 EXPECT_BODY='' MAX_LATENCY_MS=5000 TIMEOUT_SECONDS=5 RETRIES=1 RETRY_INTERVAL=0 python3 '$pdv_script' >/dev/null"
+
+promql_script="$work/promql_verify.py"
+extract_workflow_python "$repo/.github/workflows/post-deploy-verify.yml" "PromQL post-deploy verification" > "$promql_script"
+check "post-deploy-verify PromQL passes when value <= max" \
+  "PROMQL_URL='http://127.0.0.1:$srv_port' PROMQL_QUERY='low_err' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
+check "post-deploy-verify PromQL fails when value > max" \
+  "! PROMQL_URL='http://127.0.0.1:$srv_port' PROMQL_QUERY='high_err' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
+check "post-deploy-verify PromQL passes on empty result (cold service)" \
+  "PROMQL_URL='http://127.0.0.1:$srv_port' PROMQL_QUERY='empty_cold' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
+check "post-deploy-verify PromQL sends Bearer token when configured" \
+  "PROMQL_URL='http://127.0.0.1:$srv_port/api/v1/query' PROMQL_QUERY='auth_check' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 PROMQL_TOKEN='secret-prom-token' TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
+check "post-deploy-verify PromQL fails without required Bearer token" \
+  "! PROMQL_URL='http://127.0.0.1:$srv_port/api/v1/query' PROMQL_QUERY='auth_check' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
 
 d=$(new_repo probetest)
 (cd "$d" && keel init --preset feishu-alerts,production-service >/dev/null); commit_all "$d"

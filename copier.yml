@@ -80,7 +80,7 @@ default_branch:
 
 presets:
   type: yaml
-  help: "Built-in presets, e.g. [go-backend, feishu-alerts] (go-backend, node-web, python-service, strict-pr, feishu-alerts, slack-alerts, production-service)"
+  help: "Built-in presets, e.g. [go-backend, docker-service, observability, feishu-alerts] (go-backend, node-web, python-service, strict-pr, feishu-alerts, slack-alerts, production-service, docker-service, observability)"
   default: "[]"
 
 components:
@@ -242,4 +242,22 @@ release_smoke_cmd:
   type: str
   help: "Default post-deploy smoke shell command"
   default: ""
+  when: "[[ 'release' in components ]]"
+
+service_name:
+  type: str
+  help: "Service name used for OTEL_SERVICE_NAME and deployment annotations"
+  default: "[[ project_name ]]"
+  when: "[[ 'release' in components ]]"
+
+release_verify_promql:
+  type: str
+  help: "Default PromQL expression evaluated during post-deploy verification"
+  default: ""
+  when: "[[ 'release' in components ]]"
+
+release_verify_max_value:
+  type: str
+  help: "Default maximum allowed value for post-deploy PromQL verification"
+  default: "0.05"
   when: "[[ 'release' in components ]]"

@@ -12,7 +12,13 @@ reusable-workflow inputs are the public API.
 - Single declarative root configuration (`keel.yml`) + JSON Schema + Built-in Presets:
   - Consolidated project configuration into root `keel.yml` (project-owned, with `# yaml-language-server: $schema=.keel/schema.json`) and `.keel/schema.json` (JSON Schema Draft-07) for IDE autocompletion and strict validation.
   - Unified monotonic baseline `.keel/baselines.txt` storing both `arch|` and `rule|` debt entries in one file.
-  - Seven built-in presets (`go-backend`, `node-web`, `python-service`, `strict-pr`, `feishu-alerts`, `slack-alerts`, `production-service`) shared identically by the local CLI and GitHub Actions workflows, with per-rule overrides in `keel.yml`.
+  - Nine built-in presets (`go-backend`, `node-web`, `python-service`, `docker-service`, `observability`, `strict-pr`, `feishu-alerts`, `slack-alerts`, `production-service`) shared identically by the local CLI and GitHub Actions workflows, with per-rule overrides in `keel.yml`.
+- Docker service & observability contracts (`keel` × `keel-stack` decoupled handshake):
+  - `docker-service` preset with multi-stage Dockerfile static checker (`dockerfile-healthcheck` and `dockerfile-non-root`), integrated with `.keel/baselines.txt`.
+  - `observability` preset enforcing low-cardinality Metrics labels (`no-high-cardinality-metrics`, allowing Trace Attributes / Log Fields / Error Tags) and structured logging, plus vendor-agnostic observability standards (`/healthz`, `/readyz`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `SENTRY_DSN`, `X-Trace-Id`, SourceMap stripping) in `AGENTS.md`, `PROJECT.md`, and `INCIDENT_RESPONSE.md`.
+  - Optional `service:` block in `keel.yml` & `.keel/schema.json` (`health_path`, `ready_path`, `slo`, `observability`) with `keel sync` exporting Prometheus/VictoriaMetrics alert rules to `ops/keel-alert-rules.yml`.
+  - Upgraded `.github/workflows/post-deploy-verify.yml` with optional `ready-url` and PromQL SLO gate (`promql-url`, `promql-query`, `promql-max-value`, `promql-wait-seconds`, `promql_token` secret).
+  - Upgraded `release.yml` with optional zero-dependency Grafana deployment annotations (`GRAFANA_URL`/`GRAFANA_API_TOKEN`) and GlitchTip/Sentry release reporting (`SENTRY_*`).
 - Streamlined 6-command CLI DX (with full v2.x compatibility commands retained):
   - `keel init [--preset p1,p2]` (auto-detects root languages and GitHub repo), `keel sync [--github] [--dry-run]` (validates `keel.yml`, regenerates workflows, scaffolds missing `<path>/AGENTS.md` module guides, optionally syncs GitHub ruleset), `keel check [--baseline | --prune | --strict-prune] [--only ...] [--probes] [--dry-run]`, `keel notify-test [--route ...] [--dry-run]`, `keel update`, and `keel status` (includes baseline debt counts and `keel.yml` sync drift detection).
 - Extensible Custom GitHub Actions (`actions:` in `keel.yml`):

@@ -141,6 +141,24 @@ release:
   expect_body: "[[ release_expect_body | default('') ]]"
   smoke_cmd: "[[ release_smoke_cmd | default('') ]]"
 
+# Optional service health, SLO, and observability contract (consumed by keel-stack & release verify).
+# service:
+#   name: [[ project_name ]]
+#   health_path: /healthz
+#   ready_path: /readyz
+#   slo:
+#     p95_ms: 500
+#     error_rate: 0.01
+#     window: 5m
+#     for: 5m
+#     alert_route: p0_prod
+#   observability:
+#     export_alert_rules: false   # true -> `keel sync` writes ops/keel-alert-rules.yml
+#     grafana_annotations: false  # post Grafana deployment annotations on release (needs GRAFANA_* secrets)
+#     sentry_release: false       # report Sentry/GlitchTip release (needs SENTRY_* secrets)
+#     verify_promql: ""           # optional PromQL gate during post-deploy verify
+#     verify_max_value: 0.05
+
 notify:
   provider: [[ alert_provider | default('feishu') ]]
   on_main_fail: "[[ notify_on_main_fail | default('p0_prod') ]]"

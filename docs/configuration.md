@@ -17,6 +17,8 @@ List one or more presets under `presets:` in `keel.yml` (or pass `--preset` to
 | `go-backend` | Enables `backend: true`, Go CI checks, SQL string-concat & immutable-migration rules, no production `fmt.Print*`, no test `time.Sleep` |
 | `node-web` | Enables Node/TS CI checks, no production `console.log`, no test `setTimeout` polling |
 | `python-service` | Enables `backend: true`, Python CI checks, SQL string-concat & immutable-migration rules, no production `print()`, no test `time.sleep` |
+| `docker-service` | Multi-stage Dockerfile static checks: final stage requires `HEALTHCHECK` (not `NONE`) and non-root `USER` |
+| `observability` | Blocks high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `trace_id`, `session_id`, `email`, `raw_url`) in Metrics labels + enforces structured logging |
 | `strict-pr` | Enables `issue-templates`, `pr-contract`, and `github.require_issue: true` |
 | `feishu-alerts` | Sets `notify.provider: feishu`, `on_main_fail: p0_prod`, and 5 standard route slots (`p0_prod`, `release_git`, `data_pipeline`, `db_errors`, `ext_api`) + `heartbeat` |
 | `slack-alerts` | Same alert routing with `notify.provider: slack` |
@@ -34,10 +36,11 @@ List one or more presets under `presets:` in `keel.yml` (or pass `--preset` to
 | `languages` | `go`, `node`, `python` | Per-module/project lists (`dir`, plus language-specific options below) |
 | `actions` | map `<name>: {run \| uses, dir?, paths?, required?, timeout?}` | Extra GitHub Actions rendered as `action-<name>` and wired into `verify` (`required: false` reports status without blocking merge) |
 | `architecture` | `exclude`, `modules: [{path, owner?, summary?}]`, `forbid: [{id, from, import, reason?, enabled?}]` | Static Go/TS/JS/Python import boundary checks and `<path>/AGENTS.md` module guides |
-| `rules` | map `<id>: {type, enabled?, pattern?, include?, exclude?, when?, require?, allow?, reason?}` | Extensible constraints (`pattern`, `path-immutable`, `co-change`, `root-guard`) merged over presets; set `{ enabled: false }` to turn off a preset rule |
+| `rules` | map `<id>: {type, enabled?, check?, pattern?, include?, exclude?, when?, require?, allow?, reason?}` | Extensible constraints (`pattern`, `path-immutable`, `co-change`, `root-guard`, `dockerfile`) merged over presets; set `{ enabled: false }` to turn off a preset rule |
 | `release` | `health_url`, `expect_status`, `expect_body`, `smoke_cmd` | Default post-deploy verification settings for `.github/workflows/release.yml` (overridable via GitHub Repository Variables) |
+| `service` | `name`, `health_path`, `ready_path`, `slo: {p95_ms, error_rate, window, for, alert_route}`, `observability: {export_alert_rules, grafana_annotations, sentry_release, verify_promql, verify_max_value}` | Optional vendor-agnostic service & observability contract for `keel-stack` and PromQL release verification; `export_alert_rules: true` exports `ops/keel-alert-rules.yml` on `keel sync` |
 | `notify` | `provider`, `on_main_fail`, `retries`, `retry_delay_seconds`, `routes` | Reliable webhook delivery (`feishu` \| `slack` \| `webhook`), default-branch failure route, and secret env mappings |
-| `probes` | `repeat_alert_minutes`, `endpoints`, `vendors` | Declarative synthetic probes and third-party vendor health checks |
+| `probes` | `repeat_alert_minutes`, `endpoints`, `vendors` | Declarative synthetic probes (Dead-Man's-Switch with `keel-stack`, or standalone external uptime probes) |
 
 ## Per-language options (`languages:`)
 
