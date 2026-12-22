@@ -177,3 +177,30 @@ service:
   keel.yml wins and the run prints a warning.
 - The self-hosted PromQL gate (`observability.verify_promql`, `PROMQL_URL`) is still
   available and can run alongside.
+
+## Drift check in CI: `keel-stack plan --fail-on drift` (optional, off by default)
+
+`keel-stack plan` compares what Sentry, Better Stack and Feishu really have with
+health.yml and `stack.yml`, without changing anything. To run it in CI:
+
+```yaml
+service:
+  name: billing-api
+  keel_stack:
+    plan_in_ci: true        # default false
+    ref: v0.4.0             # keel-stack tag or branch to install (default main; pin a tag)
+    config: stack.yml       # keel-stack's stack.yml in this repository
+```
+
+`keel sync` then adds `.github/workflows/keel-stack-plan.yml` (and removes it
+again when `plan_in_ci` is false). It runs on pull requests and pushes that touch
+`keel.yml`, health.yml or `stack.yml`, weekly (to catch edits made in the
+providers' web UIs), and on demand. It fails when `apply` has pending changes or
+a provider could not be read, so give it the secrets of the providers you use
+(`SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `BETTERSTACK_API_TOKEN`, the Feishu route
+webhooks) and `KEEL_STACK_TOKEN` while the keel-stack repository is private. Pull
+requests from forks skip it, because they get no secrets.
+
+New projects can switch it on at install time:
+`keel init -- --data keel_stack_plan=true` (interactive `keel init` asks too). That
+also writes a starter `service` block and generates health.yml.

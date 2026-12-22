@@ -141,6 +141,19 @@ release:
   expect_body: "[[ release_expect_body | default('') ]]"
   smoke_cmd: "[[ release_smoke_cmd | default('') ]]"
 
+[%- if keel_stack_plan | default(false) %]
+# The service itself. keel.yml is the single source of truth: `keel sync` generates
+# keel-stack's health.yml from this block (service.health_file, default ops/health.yml).
+# See https://github.com/brizenchi/keel/blob/main/docs/service-health.md for all fields.
+service:
+  name: [[ keel_stack_service | default(project_name) ]]
+  kind: api                         # api | worker | cron (worker / cron need heartbeats)
+  health_file: [[ keel_stack_health_file | default('ops/health.yml') ]]
+  keel_stack:
+    plan_in_ci: true                # CI runs keel-stack plan --fail-on drift (.github/workflows/keel-stack-plan.yml)
+    ref: [[ keel_stack_ref | default('main') ]]
+    config: [[ keel_stack_config | default('stack.yml') ]]
+[%- else %]
 # Optional: the service itself. keel.yml is the single source of truth:
 # `keel sync` generates keel-stack's health.yml from this block (service.health_file,
 # default ops/health.yml) and the release workflow reads it for post-deploy checks.
@@ -180,6 +193,11 @@ release:
 #     sentry_release: false       # report Sentry/GlitchTip release (needs SENTRY_* secrets)
 #     verify_promql: ""           # optional PromQL gate during post-deploy verify
 #     verify_max_value: 0.05
+#   keel_stack:
+#     plan_in_ci: false           # true -> CI runs keel-stack plan --fail-on drift
+#     ref: main                   # keel-stack tag or branch to install
+#     config: stack.yml           # keel-stack's stack.yml in this repository
+[%- endif %]
 
 notify:
   provider: [[ alert_provider | default('feishu') ]]

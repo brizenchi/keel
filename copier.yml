@@ -309,3 +309,32 @@ release_sentry_max_new_issues:
   help: "Maximum new Sentry issues a release may introduce during the watch window"
   default: "0"
   when: "[[ 'release' in components ]]"
+
+keel_stack_plan:
+  type: bool
+  help: "Add a keel-stack plan --fail-on drift CI check (Sentry / Better Stack / Feishu must match keel.yml; off by default)"
+  default: false
+
+keel_stack_ref:
+  type: str
+  help: "keel-stack git tag or branch the CI check installs (pin a release tag that ships health schema 1.1)"
+  default: main
+  when: "[[ keel_stack_plan ]]"
+
+keel_stack_config:
+  type: str
+  help: "Path of keel-stack's stack.yml in this repository"
+  default: stack.yml
+  when: "[[ keel_stack_plan ]]"
+
+keel_stack_service:
+  type: str
+  help: "Service name checked by keel-stack plan (keel.yml service.name)"
+  default: "[[ project_name ]]"
+  when: "[[ keel_stack_plan ]]"
+
+keel_stack_health_file:
+  type: str
+  help: "Generated health.yml path (keel.yml service.health_file)"
+  default: ops/health.yml
+  when: "[[ keel_stack_plan ]]"
