@@ -135,6 +135,12 @@ for no in "update stuff" "feat" "Feat(api): x" "feat(api):nospace" "feat: $(prin
   check "rejects: ${no:0:40}" "! keel lint-commit -m \"$no\" >/dev/null 2>&1"
 done
 
+echo "== help"
+check "keel --help shows usage" "keel --help | grep -q 'Core commands'"
+for c in init sync check notify-test update status github; do
+  check "keel $c --help shows usage" "keel $c --help 2>&1 | grep -q 'Core commands'"
+done
+
 snapshot "$work/tpl" v2.0.0
 
 # ---------------------------------------------------------------- init with presets & auto-detect
@@ -165,6 +171,12 @@ commit_all "$d"
 out=$(cd "$d" && keel status)
 check "status reports in sync with keel.yml" "grep -q 'sync: in sync with keel.yml' <<<\"\$out\""
 check "status lists active presets" "grep -q 'go-backend' <<<\"\$out\" && grep -q 'feishu-alerts' <<<\"\$out\""
+check "status reports missing git hooks" "grep -q 'git hooks not installed' <<<\"\$out\""
+mkdir -p "$work/hooks" && printf '#!/bin/sh\n# lefthook\n' > "$work/hooks/pre-commit"
+(cd "$d" && git config core.hooksPath "$work/hooks")
+out=$(cd "$d" && keel status)
+check "status finds hooks under core.hooksPath" "grep -q 'git hooks installed' <<<\"\$out\""
+(cd "$d" && git config --unset core.hooksPath)
 
 echo "== init: auto-detect root languages (go.mod + package.json)"
 d=$(new_repo autodetect)
