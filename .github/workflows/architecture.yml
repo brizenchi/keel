@@ -1,19 +1,19 @@
 # Reusable: executable architecture boundary checks (Architecture-as-Code).
-# Statically checks Go, TypeScript/JavaScript, and Python imports against
-# .keel/architecture.yml and optional monotonic .keel/architecture-baseline.txt.
+# Reads root keel.yml (with active presets) and .keel/baselines.txt to statically
+# enforce Go, TypeScript/JavaScript, and Python module import boundaries.
 name: architecture
 
 on:
   workflow_call:
     inputs:
       config:
-        description: Path to architecture boundary rules configuration
+        description: Path to root keel configuration file
         type: string
-        default: ".keel/architecture.yml"
+        default: "keel.yml"
       baseline:
-        description: Path to architecture baseline file
+        description: Path to unified monotonic baseline file
         type: string
-        default: ".keel/architecture-baseline.txt"
+        default: ".keel/baselines.txt"
       strict-prune:
         description: Fail when the baseline contains fixed entries that can be pruned
         type: boolean
@@ -42,7 +42,7 @@ jobs:
             echo "skip: $CONFIG not found"
             exit 0
           fi
-          args=(--config "$CONFIG" --baseline "$BASELINE")
+          args=(--only "schema,arch" --config "$CONFIG" --baseline-file "$BASELINE")
           if [ "$STRICT_PRUNE" = "true" ]; then
             args+=(--strict-prune)
           fi
@@ -50,8 +50,8 @@ jobs:
             args+=(--base "origin/$BASE_REF")
           fi
           if [ -x .keel/bin/keel ]; then
-            bash .keel/bin/keel arch check "${args[@]}"
+            bash .keel/bin/keel check "${args[@]}"
           else
-            echo "::error::.keel/bin/keel not found; install keel or enable architecture via keel enable architecture"
+            echo "::error::.keel/bin/keel not found; initialize keel with keel init"
             exit 1
           fi

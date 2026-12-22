@@ -9,40 +9,26 @@ reusable-workflow inputs are the public API.
 
 ### Added
 
-- Layered AI context & module facts:
-  - Project-owned `docs/ARCHITECTURE_MAP.md` (< 50 lines) for humans to see module boundaries, data flow, and owners.
-  - `keel module add <dir> [--owner <@handle>] [--summary '<text>']` and `keel module list` CLI commands to scaffold and discover non-overwriting module-level `<dir>/AGENTS.md` guides (`Boundaries & Ownership`, `Invariants (Must Never Break)`, `Traps That Already Cost Us`).
-  - Updated `docs/standards/TESTING.md` and root `AGENTS.md` with high-value invariant testing principles and targeted local test guidance.
-- Issue forms & PR contract enforcement:
-  - `issue-templates` component generating `.github/ISSUE_TEMPLATE/{bug_report.yml,feature_request.yml,cross_module_change.yml,config.yml}`.
-  - `pr-contract` component and reusable `.github/workflows/pr-contract.yml` validating required PR body sections (`What and why`, `Impact and risk`) and optional linked-issue references (`require_linked_issue: true`).
-  - Claude Code `.claude/hooks/guard.sh` linked-issue guard for `gh pr create` and reminder for `git push` when `require_linked_issue: true`.
-- CI aggregate gate, draft skipping, and meta-guards:
-  - `ci_aggregate_gate` (default `true`): single `verify` job in `keel.yml` aggregating all enabled required checks so `.keel/required-checks.txt` locks one check (`verify` or `<caller> / verify`); set `false` for per-job check lists.
-  - `ci_skip_draft` (default `true`): skips expensive build, test, secret-scan, and ratchet jobs on draft PRs until `ready_for_review`.
-  - Reusable `.github/workflows/ci-guards.yml` verifying every PR workflow runner job defines a bounded `timeout-minutes`.
-- Mechanical per-rule checks & monotonic ratchet baseline:
-  - `ratchets` component generating `.keel/ratchets.yml` (SQL string interpolation, immutable historical SQL migrations, structured logging contract, flaky test sleeps) and project-owned `.keel/ratchet-baseline.txt`.
-  - Reusable `.github/workflows/ratchets.yml` and `keel ratchet init | check | prune` CLI commands.
-- Controlled production releases & post-deploy verification:
-  - Opt-in `release` component generating `.github/workflows/release.yml` (`workflow_dispatch` with `rc`/`patch`/`minor`/`major`, `ref`, `dry_run`, serial concurrency lock, monotonic semver check, post-deploy verification, automatic rollback and P0 alert on failure).
-  - Reusable `.github/workflows/post-deploy-verify.yml` (HTTP health probe + optional smoke command).
-- Extensible custom GitHub Actions (`custom_actions` + `keel action`):
-  - New `custom_actions` answer (`{name, run? | uses?, working_directory?, paths?, required?, timeout?}`) rendered directly into `.github/workflows/keel.yml` and wired into `verify` (or `.keel/required-checks.txt` when `ci_aggregate_gate: false`).
-  - New `keel action list | add | remove` CLI commands (plus `keel add/remove custom_actions`).
-- Executable architecture boundaries (`architecture` component + `keel arch`):
-  - New `architecture` component generating project-owned `.keel/architecture.yml` and `.keel/architecture-baseline.txt`, plus reusable `.github/workflows/architecture.yml` wired into `keel.yml` / `verify`.
-  - Zero-dependency Python3 static import extractor supporting Go, TypeScript/JS, and Python with monotonic baseline support (`keel arch list | check | init | prune | add-rule`).
-- Extensible constraints engine (`ratchets` + `keel rule`):
-  - Extended `.keel/ratchets.yml` engine to support four rule types: `pattern` (`regex`), `path-immutable` (`git-diff-immutable`), `co-change` (coupled PR file updates), and `root-guard` (repository root entry allowlist).
-  - New `keel rule list | add | enable | disable | remove` CLI commands.
-- Reliable notification layer (`notify.yml` + `keel notify test`):
-  - New reusable `.github/workflows/notify.yml` with exponential backoff retries (network, 5xx, 429), strict Feishu JSON receipt verification (`code == 0` or `StatusCode == 0`), optional Feishu HMAC-SHA256 signing (`FEISHU_SIGN_SECRET`), `ALERT_WEBHOOK_FALLBACK` failover, and GitHub Step Summary receipts.
-  - Unified across `release.yml`, `probes.yml` / `keel probe run`, and default-branch CI failure alerts in `keel.yml`.
-  - New `keel notify test [--route ...] [--provider ...] [--dry-run]` CLI command.
-- Pure GitHub Actions synthetic probes & vendor health checks:
-  - Opt-in `probes` component generating project-owned `ops/probes.yml` and `.github/workflows/probes.yml` with GitHub Actions Cache state-transition alerting (`OK -> FAIL` immediate, `FAIL -> OK` recovery, ongoing hourly) and 5 standard alert route slots (`p0_prod`, `release_git`, `data_pipeline`, `db_errors`, `ext_api`) plus optional `heartbeat`.
-  - `alert_provider` option (`feishu` | `slack` | `webhook`, default `feishu`) and `keel probe run [--config FILE] [--state FILE] [--dry-run] [--heartbeat]` CLI command.
+- Single declarative root configuration (`keel.yml`) + JSON Schema + Built-in Presets:
+  - Consolidated project configuration into root `keel.yml` (project-owned, with `# yaml-language-server: $schema=.keel/schema.json`) and `.keel/schema.json` (JSON Schema Draft-07) for IDE autocompletion and strict validation.
+  - Unified monotonic baseline `.keel/baselines.txt` storing both `arch|` and `rule|` debt entries in one file.
+  - Seven built-in presets (`go-backend`, `node-web`, `python-service`, `strict-pr`, `feishu-alerts`, `slack-alerts`, `production-service`) shared identically by the local CLI and GitHub Actions workflows, with per-rule overrides in `keel.yml`.
+- Streamlined 6-command CLI DX (with full v2.x compatibility commands retained):
+  - `keel init [--preset p1,p2]` (auto-detects root languages and GitHub repo), `keel sync [--github] [--dry-run]` (validates `keel.yml`, regenerates workflows, scaffolds missing `<path>/AGENTS.md` module guides, optionally syncs GitHub ruleset), `keel check [--baseline | --prune | --strict-prune] [--only ...] [--probes] [--dry-run]`, `keel notify-test [--route ...] [--dry-run]`, `keel update`, and `keel status` (includes baseline debt counts and `keel.yml` sync drift detection).
+- Extensible Custom GitHub Actions (`actions:` in `keel.yml`):
+  - Declare inline `run` commands or reusable `uses` workflows with optional `dir`, `paths` filtering, `required` (true/false), and `timeout`; wired automatically into `.github/workflows/keel.yml` and the `verify` aggregate gate.
+- Executable Architecture Boundaries (`architecture` component):
+  - Zero-dependency Python3 static import boundary checker supporting Go, TypeScript/JS (with relative path normalization), and Python (`ast`), plus reusable `.github/workflows/architecture.yml`.
+- Extensible Constraints Engine (`ratchets` component):
+  - Supports four constraint types in `keel.yml` (`pattern`, `path-immutable`, `co-change`, `root-guard`) plus reusable `.github/workflows/ratchets.yml`.
+- Reliable Notification Layer (`.github/workflows/notify.yml` + `keel notify-test`):
+  - Exponential backoff retries (network, 5xx, 429), strict Feishu JSON receipt validation (`code == 0` or `StatusCode == 0`), optional Feishu HMAC-SHA256 signing (`FEISHU_SIGN_SECRET`), `ALERT_WEBHOOK_FALLBACK` failover, and GitHub Step Summary receipts.
+  - Unified across default-branch CI failure P0 alerts in `keel.yml` (`notify-failure`), controlled release/rollback alerts in `release.yml`, and synthetic probes in `probes.yml`.
+- Layered AI context, Issue Forms, PR Contract, Single-Gate CI, Controlled Release, and Synthetic Probes:
+  - Project-owned `docs/ARCHITECTURE_MAP.md` (< 50 lines) and module `<path>/AGENTS.md` guides; updated `docs/standards/TESTING.md` and root `AGENTS.md`.
+  - `issue-templates` and `pr-contract` components + reusable `.github/workflows/pr-contract.yml`.
+  - Single `verify` aggregate gate (`aggregate_gate: true`), draft PR skipping (`skip_draft: true`), and reusable `.github/workflows/ci-guards.yml` workflow timeout checks.
+  - Opt-in `release` component (`.github/workflows/release.yml` + `.github/workflows/post-deploy-verify.yml`) and `probes` component (`.github/workflows/probes.yml` reading `probes:` from `keel.yml`).
 
 ## [2.1.2] — 2026-10-08
 

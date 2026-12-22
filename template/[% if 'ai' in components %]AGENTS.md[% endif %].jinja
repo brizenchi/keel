@@ -6,8 +6,9 @@ Rules for AI coding assistants (Codex, Claude Code, Cursor, …) working in
 Context hierarchy (read the smallest layer that answers your question):
 [% if 'docs' in components %]- **Human map**: `docs/ARCHITECTURE_MAP.md` (< 50 lines) — module boundaries, data flow, and owners.
 - **Project setup & commands**: `docs/standards/PROJECT.md`. Full standards: `docs/standards/`.
-[% endif %]- **Module facts**: `<dir>/AGENTS.md` (created with `keel module add <dir>`) — local boundaries,
-  invariants, and known traps. Subdirectory `AGENTS.md` files override this root file on conflict.
+[% endif %]- **Module facts**: `<dir>/AGENTS.md` (declared under `architecture.modules` in `keel.yml`
+  and scaffolded by `keel sync`) — local boundaries, invariants, and known traps.
+  Subdirectory `AGENTS.md` files override this root file on conflict.
 
 The sections above "Project-specific rules" are maintained by keel
 (https://github.com/brizenchi/keel) and updated with `keel update`; edit the
@@ -36,9 +37,9 @@ project section freely.
   concurrent state machines, critical-path E2E); avoid brittle mock-heavy tests for trivial
   glue code. A bug fix starts with a failing test. No network access in tests. [% if 'docs' in components %]→ `docs/standards/TESTING.md`[% endif %]
 - Fake secrets in tests must look fake: `sk_test_not-a-real-key`, `whsec_not-a-real-secret`.
-[%- if 'ratchets' in components %]
-- Keep mechanical ratchets clean: run `keel ratchet check` when touching production code or tests;
-  never add entries to `.keel/ratchet-baseline.txt` by hand.
+[%- if 'ratchets' in components or 'architecture' in components %]
+- Keep architecture boundaries and rules clean: run `keel check` when touching production
+  code or tests; never add entries to `.keel/baselines.txt` by hand.
 [%- endif %]
 [%- if 'go' in languages %]
 

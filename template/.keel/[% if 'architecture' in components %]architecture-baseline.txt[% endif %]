@@ -1,3 +1,0 @@
-# keel architecture baseline (managed by `keel arch init` and `keel arch prune`).
-# Format: <rule-id>|<path>|<import-target>#<occurrence>
-# Never add entries by hand — boundary violations may only go down.

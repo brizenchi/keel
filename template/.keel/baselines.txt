@@ -1,0 +1,5 @@
+# keel unified monotonic baseline (managed by `keel check --baseline` and `keel check --prune`).
+# Format:
+#   arch|<rule-id>|<path>|<import-target>#<occurrence>
+#   rule|<rule-id>|<path>|<fingerprint>#<occurrence>
+# Never add entries by hand — technical debt may only go down.

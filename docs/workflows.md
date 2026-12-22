@@ -53,20 +53,21 @@ default.
 
 | Job | Inputs |
 | --- | --- |
-| `ratchets` | `config` (`.keel/ratchets.yml`), `baseline` (`.keel/ratchet-baseline.txt`), `strict-prune` (`false`) |
+| `ratchets` | `config` (`keel.yml`), `baseline` (`.keel/baselines.txt`), `strict-prune` (`false`) |
 
-Runs `.keel/bin/keel ratchet check` with full git history so `pattern`,
-`path-immutable`, `co-change`, and `root-guard` rules run against the pull
-request's base branch.
+Runs `.keel/bin/keel check --only schema,rules` with full git history so
+preset-merged `pattern`, `path-immutable`, `co-change`, and `root-guard` rules
+are evaluated identically locally and in GitHub Actions against `.keel/baselines.txt`.
 
 ## `architecture.yml`
 
 | Job | Inputs |
 | --- | --- |
-| `architecture` | `config` (`.keel/architecture.yml`), `baseline` (`.keel/architecture-baseline.txt`), `strict-prune` (`false`) |
+| `architecture` | `config` (`keel.yml`), `baseline` (`.keel/baselines.txt`), `strict-prune` (`false`) |
 
-Runs `.keel/bin/keel arch check` to statically enforce Go, TypeScript/JS, and
-Python module import boundaries with optional monotonic baseline support.
+Runs `.keel/bin/keel check --only schema,arch` to statically enforce Go,
+TypeScript/JS, and Python module import boundaries declared under `architecture.forbid`
+in `keel.yml` against `.keel/baselines.txt`.
 
 ## `notify.yml`
 

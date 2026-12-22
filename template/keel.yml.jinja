@@ -1,0 +1,174 @@
+# yaml-language-server: $schema=.keel/schema.json
+# Single declarative configuration for keel (https://github.com/brizenchi/keel).
+# Owned by this project (`keel update` never overwrites it).
+# Edit this file and run `keel sync` to update workflows and module guides.
+version: 1
+presets: [[ presets | tojson ]]
+
+github:
+  repo: [[ github_repo ]]
+  branch: [[ default_branch ]]
+  require_issue: [[ 'true' if require_linked_issue | default(false) else 'false' ]]
+  aggregate_gate: [[ 'true' if ci_aggregate_gate | default(true) else 'false' ]]
+  skip_draft: [[ 'true' if ci_skip_draft | default(true) else 'false' ]]
+[%- if ci_mode | default('standalone') == 'reusable' %]
+  ci_mode: reusable
+  ci_caller_job: [[ ci_caller_job | default('keel') ]]
+[%- endif %]
+[%- if 'codeowners' in components %]
+  codeowners: "[[ codeowners ]]"
+[%- endif %]
+[%- if commit_scopes | default([]) %]
+  commit_scopes: [[ commit_scopes | tojson ]]
+[%- endif %]
+
+components: [[ components | tojson ]]
+backend: [[ 'true' if backend else 'false' ]]
+
+languages:
+[%- if 'go' in languages %]
+  go:
+[%- for m in go_modules %]
+    - dir: "[[ m.dir ]]"
+[%- if m.packages is defined %]
+      packages: "[[ m.packages ]]"
+[%- endif %]
+[%- if m.lint is defined %]
+      lint: [[ 'true' if m.lint else 'false' ]]
+[%- endif %]
+[%- if m.lint_version is defined %]
+      lint_version: "[[ m.lint_version ]]"
+[%- endif %]
+[%- endfor %]
+[%- endif %]
+[%- if 'node' in languages %]
+  node:
+[%- for p in node_projects %]
+    - dir: "[[ p.dir ]]"
+[%- if p.scripts is defined %]
+      scripts: "[[ p.scripts ]]"
+[%- endif %]
+[%- if p.node_version is defined %]
+      node_version: "[[ p.node_version ]]"
+[%- endif %]
+[%- if p.package_manager is defined %]
+      package_manager: "[[ p.package_manager ]]"
+[%- endif %]
+[%- endfor %]
+[%- endif %]
+[%- if 'python' in languages %]
+  python:
+[%- for p in python_projects %]
+    - dir: "[[ p.dir ]]"
+[%- if p.python_version is defined %]
+      python_version: "[[ p.python_version ]]"
+[%- endif %]
+[%- if p.test_command is defined %]
+      test_command: "[[ p.test_command ]]"
+[%- endif %]
+[%- endfor %]
+[%- endif %]
+[%- if not languages %]
+  {}
+[%- endif %]
+
+# Extra GitHub Actions automatically wired into .github/workflows/keel.yml and `verify`.
+actions:
+[%- if custom_actions | default([]) %]
+[%- for a in custom_actions %]
+  [[ a.name ]]:
+[%- if a.run is defined and a.run %]
+    run: [[ a.run | tojson ]]
+[%- endif %]
+[%- if a.uses is defined and a.uses %]
+    uses: [[ a.uses | tojson ]]
+[%- endif %]
+[%- if a.working_directory is defined and a.working_directory %]
+    dir: [[ a.working_directory | tojson ]]
+[%- endif %]
+[%- if a.paths is defined and a.paths %]
+    paths: [[ a.paths | tojson ]]
+[%- endif %]
+[%- if a.required is defined %]
+    required: [[ 'true' if a.required else 'false' ]]
+[%- endif %]
+[%- if a.timeout is defined %]
+    timeout: [[ a.timeout ]]
+[%- endif %]
+[%- endfor %]
+[%- else %]
+  # api-contract:
+  #   run: npm run test:contract
+  #   dir: web
+  #   paths: ["api/**", "web/**"]
+  #   required: true
+  #   timeout: 15
+  {}
+[%- endif %]
+
+# Executable Architecture-as-Code: static Go / TS / JS / Python import boundaries
+# plus module guides (`keel sync` scaffolds missing <path>/AGENTS.md without overwriting).
+architecture:
+  modules:
+    # - path: internal/data
+    #   owner: "@team"
+    #   summary: "Data ingestion pipeline"
+    []
+  forbid:
+    # - id: no-ui-db
+    #   from: "web/src/components/**"
+    #   import: ["internal/db/**", "**/server/**"]
+    #   reason: "UI components must call the API layer"
+    []
+
+# Extensible constraints engine (merges with active presets).
+# Disable a preset rule with:  logging-contract-go: { enabled: false }
+rules:
+  # api-client-sync:
+  #   type: co-change
+  #   when: ["api/openapi.yaml"]
+  #   require: ["web/src/api/**"]
+  #   reason: "Regenerate frontend client in the same PR"
+  # clean-root:
+  #   type: root-guard
+  #   allow: [".github", ".keel", ".claude", "docs", "src", "keel.yml", "README.md", ".*"]
+  #   reason: "Keep repository root clean"
+  {}
+
+release:
+  health_url: "[[ release_health_url | default('') ]]"
+  expect_status: "[[ release_expect_status | default('200') ]]"
+  expect_body: "[[ release_expect_body | default('') ]]"
+  smoke_cmd: "[[ release_smoke_cmd | default('') ]]"
+
+notify:
+  provider: [[ alert_provider | default('feishu') ]]
+  on_main_fail: "[[ notify_on_main_fail | default('p0_prod') ]]"
+  routes:
+    p0_prod: ALERT_WEBHOOK_P0_PROD
+    release_git: ALERT_WEBHOOK_RELEASE_GIT
+    data_pipeline: ALERT_WEBHOOK_DATA_PIPELINE
+    db_errors: ALERT_WEBHOOK_DB_ERRORS
+    ext_api: ALERT_WEBHOOK_EXT_API
+    heartbeat: ALERT_WEBHOOK_HEARTBEAT
+
+probes:
+  repeat_alert_minutes: 60
+  endpoints:
+    # - name: api-health
+    #   url: https://api.example.com/healthz
+    #   expect_status: [200]
+    #   expect_body: '"status":"ok"'
+    #   timeout_ms: 5000
+    #   severity: P0
+    #   route: p0_prod
+    []
+  vendors:
+    # - name: supabase-status
+    #   url: https://status.supabase.com/api/v2/status.json
+    #   expect_status: [200]
+    #   expect_body: '"indicator":"none"'
+    #   timeout_ms: 5000
+    #   severity: P2
+    #   route: ext_api
+    []

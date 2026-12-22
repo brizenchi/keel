@@ -20,8 +20,8 @@ e.g. fix(api): reject expired tokens[% if 'docs' in components %] — see docs/s
 [%- if 'python' in languages %]
 - [ ] Python: `ruff check`, `ruff format --check` and `pytest` pass
 [%- endif %]
-[%- if 'ratchets' in components %]
-- [ ] Ratchets: `keel ratchet check` passes with no new violations
+[%- if 'ratchets' in components or 'architecture' in components %]
+- [ ] Governance checks: `keel check` passes with no new violations
 [%- endif %]
 - [ ] Project-specific checks[% if 'docs' in components %] (see `docs/standards/PROJECT.md`)[% endif %]
 

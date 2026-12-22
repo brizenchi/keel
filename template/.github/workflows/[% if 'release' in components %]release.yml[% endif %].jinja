@@ -193,10 +193,10 @@ jobs:
     if: ${{ !inputs.dry_run }}
     uses: brizenchi/keel/.github/workflows/post-deploy-verify.yml@v2
     with:
-      health-url: ${{ vars.POST_DEPLOY_HEALTH_URL }}
-      expect-status: ${{ vars.POST_DEPLOY_EXPECT_STATUS || '200' }}
-      expect-body: ${{ vars.POST_DEPLOY_EXPECT_BODY }}
-      smoke-cmd: ${{ vars.POST_DEPLOY_SMOKE_CMD }}
+      health-url: ${{ vars.POST_DEPLOY_HEALTH_URL || '[[ release_health_url | default("") ]]' }}
+      expect-status: ${{ vars.POST_DEPLOY_EXPECT_STATUS || '[[ release_expect_status | default("200") ]]' }}
+      expect-body: ${{ vars.POST_DEPLOY_EXPECT_BODY || '[[ release_expect_body | default("") ]]' }}
+      smoke-cmd: ${{ vars.POST_DEPLOY_SMOKE_CMD || '[[ release_smoke_cmd | default("") ]]' }}
 
   promote:
     name: promote

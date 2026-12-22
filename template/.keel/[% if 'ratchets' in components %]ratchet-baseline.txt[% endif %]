@@ -1,3 +1,0 @@
-# keel ratchet baseline (managed by `keel ratchet init` and `keel ratchet prune`).
-# Format: <rule-id>|<path>|<fingerprint>#<occurrence>
-# Never add entries by hand — technical debt may only go down.

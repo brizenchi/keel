@@ -13,7 +13,7 @@ Every row says **where the rule is written** and **what enforces it**.
 | Branches and commit messages | [GIT_WORKFLOW.md](./GIT_WORKFLOW.md) | [% if 'commit-lint' in components %]CI `commits / pr-title`; [% endif %][% if 'github' in components %]branch ruleset (`keel github`)[% else %]review[% endif %] |
 | Pull requests and code review | [CODE_REVIEW.md](./CODE_REVIEW.md) | [% if 'pr-template' in components %]PR template, [% endif %][% if 'pr-contract' in components %]CI `pr-contract`, [% endif %][% if 'codeowners' in components %]CODEOWNERS, [% endif %][% if 'github' in components %]ruleset (approval + required checks)[% else %]review[% endif %] |
 [% if 'hooks' in components %]| Pre-commit checks | [CI_QUALITY.md](./CI_QUALITY.md#local-hooks) | `lefthook.yml` (`keel hooks`) |
-[% endif %]| CI and dependencies | [CI_QUALITY.md](./CI_QUALITY.md) | [% if 'ci' in components or 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components %]`.github/workflows/keel.yml`[% else %]your CI[% endif %][% if 'ratchets' in components %], `.keel/ratchets.yml`[% endif %][% if 'dependabot' in components %], Dependabot[% endif %] |
+[% endif %]| CI and dependencies | [CI_QUALITY.md](./CI_QUALITY.md) | [% if 'ci' in components or 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components %]`.github/workflows/keel.yml`, `keel.yml`[% else %]your CI[% endif %][% if 'dependabot' in components %], Dependabot[% endif %] |
 
 ## Code
 | Standard | Document | Enforced by |
@@ -48,7 +48,7 @@ Every row says **where the rule is written** and **what enforces it**.
 [%- if backend %]
 | Incidents and postmortems | [INCIDENT_RESPONSE.md](./INCIDENT_RESPONSE.md) | postmortems in `docs/incidents/` |
 [%- endif %]
-| Deployment, observability | [PROJECT.md](./PROJECT.md) | [% if 'release' in components %]`.github/workflows/release.yml`[% endif %][% if 'release' in components and 'probes' in components %], [% endif %][% if 'probes' in components %]`ops/probes.yml` + `.github/workflows/probes.yml`[% endif %][% if 'release' not in components and 'probes' not in components %]project-specific[% endif %] |
+| Deployment, observability | [PROJECT.md](./PROJECT.md) | [% if 'release' in components %]`.github/workflows/release.yml`[% endif %][% if 'release' in components and 'probes' in components %], [% endif %][% if 'probes' in components %]`keel.yml` (`probes:`) + `.github/workflows/probes.yml`[% endif %][% if 'release' not in components and 'probes' not in components %]project-specific[% endif %] |
 
 ## Onboarding and AI
 | Standard | Document | Enforced by |
@@ -62,11 +62,12 @@ Every row says **where the rule is written** and **what enforces it**.
 ## Managing keel
 
 ```bash
-keel status               # version, components, hooks, GitHub settings
-keel config               # choose components again, change answers
-keel update               # move to a newer release, keeping local edits
+keel status               # version, presets, baseline debt & sync drift
+keel sync                 # regenerate workflows & module guides from keel.yml
+keel check                # validate keel.yml, architecture boundaries & rules
+keel update               # move to a newer release, keeping keel.yml & baselines
 [%- if 'github' in components %]
-keel github --dry-run     # preview GitHub settings; drop --dry-run to apply squash merges, rulesets, secret scanning
+keel sync --github --dry-run  # preview GitHub settings; drop --dry-run to apply rulesets
 [%- endif %]
 ```
 

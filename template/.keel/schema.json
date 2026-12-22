@@ -1,0 +1,355 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/brizenchi/keel/main/template/.keel/schema.json",
+  "title": "keel configuration (keel.yml)",
+  "description": "Single declarative configuration for GitHub code reliability, executable architecture boundaries, extensible constraints, controlled releases, synthetic probes, and reliable notifications.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Configuration schema version (must be 1)."
+    },
+    "presets": {
+      "type": "array",
+      "description": "Built-in presets applied before explicit overrides in this file.",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "go-backend",
+          "node-web",
+          "python-service",
+          "strict-pr",
+          "feishu-alerts",
+          "slack-alerts",
+          "production-service"
+        ]
+      }
+    },
+    "github": {
+      "type": "object",
+      "description": "GitHub repository, branch protection, PR contract, and CI gate settings.",
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "description": "GitHub repository slug (owner/name)."
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Default branch name (e.g. main)."
+        },
+        "require_issue": {
+          "type": "boolean",
+          "default": false,
+          "description": "Require PR bodies to reference an issue (Closes/Fixes/Resolves #N or full GitHub issue URL)."
+        },
+        "aggregate_gate": {
+          "type": "boolean",
+          "default": true,
+          "description": "Aggregate all required CI checks into one 'verify' job (1 required check in GitHub ruleset)."
+        },
+        "skip_draft": {
+          "type": "boolean",
+          "default": true,
+          "description": "Skip expensive build, test, secret-scan, architecture, and rule jobs on draft PRs until ready_for_review."
+        },
+        "ci_mode": {
+          "type": "string",
+          "enum": ["standalone", "reusable"],
+          "default": "standalone",
+          "description": "standalone runs on PRs/pushes; reusable is called from your own workflow."
+        },
+        "ci_caller_job": {
+          "type": "string",
+          "default": "keel",
+          "description": "Caller job id when ci_mode is reusable."
+        },
+        "codeowners": {
+          "type": "string",
+          "description": "Default CODEOWNERS handles or teams (space-separated)."
+        },
+        "commit_scopes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Suggested Conventional Commit scopes documented in GIT_WORKFLOW.md."
+        }
+      }
+    },
+    "components": {
+      "type": "array",
+      "description": "Enabled keel components.",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "docs",
+          "ci",
+          "commit-lint",
+          "pr-contract",
+          "secrets",
+          "ratchets",
+          "architecture",
+          "hooks",
+          "github",
+          "pr-template",
+          "issue-templates",
+          "codeowners",
+          "dependabot",
+          "security-policy",
+          "editorconfig",
+          "gitignore",
+          "ai",
+          "release",
+          "probes"
+        ]
+      }
+    },
+    "backend": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enable backend / web service rules (API, database, incident response docs and SQL checks)."
+    },
+    "languages": {
+      "type": "object",
+      "description": "Language modules/projects checked in CI.",
+      "additionalProperties": false,
+      "properties": {
+        "go": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dir"],
+            "properties": {
+              "dir": { "type": "string", "minLength": 1 },
+              "packages": { "type": "string", "default": "./..." },
+              "lint": { "type": "boolean", "default": true },
+              "lint_version": { "type": "string", "default": "v2.5.0" }
+            }
+          }
+        },
+        "node": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dir"],
+            "properties": {
+              "dir": { "type": "string", "minLength": 1 },
+              "scripts": { "type": "string", "default": "lint test build" },
+              "node_version": { "type": "string", "default": "22" },
+              "package_manager": { "type": "string", "enum": ["auto", "npm", "pnpm", "yarn"], "default": "auto" }
+            }
+          }
+        },
+        "python": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dir"],
+            "properties": {
+              "dir": { "type": "string", "minLength": 1 },
+              "python_version": { "type": "string", "default": "3.12" },
+              "test_command": { "type": "string", "default": "" }
+            }
+          }
+        }
+      }
+    },
+    "actions": {
+      "type": "object",
+      "description": "Custom GitHub Actions automatically wired into .github/workflows/keel.yml (job id: action-<key>).",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "run": { "type": "string", "description": "Inline shell command (mutually exclusive with uses)." },
+          "uses": { "type": "string", "description": "Reusable workflow reference (mutually exclusive with run)." },
+          "dir": { "type": "string", "description": "Working directory for inline run command." },
+          "working_directory": { "type": "string", "description": "Alias for dir." },
+          "paths": {
+            "oneOf": [
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
+            ],
+            "description": "Optional changed-file globs; safely skipped without blocking verify when unmatched."
+          },
+          "required": {
+            "type": "boolean",
+            "default": true,
+            "description": "When true, blocks the verify aggregate gate; when false, reports status without blocking merge."
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "default": 15,
+            "description": "timeout-minutes for inline run jobs."
+          }
+        }
+      }
+    },
+    "architecture": {
+      "type": "object",
+      "description": "Executable Architecture-as-Code boundaries and module guides.",
+      "additionalProperties": false,
+      "properties": {
+        "exclude": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Extra path globs excluded from static import scanning."
+        },
+        "modules": {
+          "type": "array",
+          "description": "Modules whose missing <path>/AGENTS.md guides are scaffolded by `keel sync` (never overwritten).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "owner": { "type": "string" },
+              "summary": { "type": "string" }
+            }
+          }
+        },
+        "forbid": {
+          "type": "array",
+          "description": "Static import prohibitions enforced across Go, TypeScript/JS, and Python.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "from", "import"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+              "enabled": { "type": "boolean", "default": true },
+              "from": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                ]
+              },
+              "exclude": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "import": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                ]
+              },
+              "reason": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "object",
+      "description": "Extensible constraints merged over active presets. Keyed by rule id; set { enabled: false } to disable a preset rule.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": { "type": "boolean", "default": true },
+          "type": {
+            "type": "string",
+            "enum": ["pattern", "regex", "path-immutable", "git-diff-immutable", "co-change", "root-guard"]
+          },
+          "pattern": { "type": "string", "description": "Regular expression for type: pattern." },
+          "include": { "type": "array", "items": { "type": "string" } },
+          "exclude": { "type": "array", "items": { "type": "string" } },
+          "when": { "type": "array", "items": { "type": "string" }, "description": "Trigger globs for type: co-change." },
+          "require": { "type": "array", "items": { "type": "string" }, "description": "Companion globs for type: co-change." },
+          "allow": { "type": "array", "items": { "type": "string" }, "description": "Allowed top-level root entries for type: root-guard." },
+          "reason": { "type": "string" },
+          "message": { "type": "string" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "release": {
+      "type": "object",
+      "description": "Default post-deploy verification settings for .github/workflows/release.yml (overridable via GitHub Variables).",
+      "additionalProperties": false,
+      "properties": {
+        "health_url": { "type": "string" },
+        "expect_status": { "oneOf": [{ "type": "integer" }, { "type": "string" }] },
+        "expect_body": { "type": "string" },
+        "smoke_cmd": { "type": "string" }
+      }
+    },
+    "notify": {
+      "type": "object",
+      "description": "Reliable webhook notification configuration (retries, strict Feishu JSON receipt check, optional HMAC-SHA256 signing, fallback).",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["feishu", "slack", "webhook"],
+          "default": "feishu"
+        },
+        "on_main_fail": {
+          "oneOf": [{ "type": "string" }, { "type": "boolean" }],
+          "default": "p0_prod",
+          "description": "Route name alerted when default-branch CI fails; empty or false disables."
+        },
+        "retries": { "type": "integer", "minimum": 1, "default": 3 },
+        "retry_delay_seconds": { "type": "number", "minimum": 0, "default": 1 },
+        "routes": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Map of logical route names to GitHub Secret / environment variable names."
+        }
+      }
+    },
+    "probes": {
+      "type": "object",
+      "description": "Declarative synthetic endpoint probes and third-party vendor health checks.",
+      "additionalProperties": false,
+      "properties": {
+        "repeat_alert_minutes": { "type": "number", "minimum": 1, "default": 60 },
+        "endpoints": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/probe" }
+        },
+        "vendors": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/probe" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "probe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "url"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "pattern": "^https?://" },
+        "method": { "type": "string", "default": "GET" },
+        "expect_status": {
+          "oneOf": [
+            { "type": "integer" },
+            { "type": "array", "items": { "type": "integer" } }
+          ],
+          "default": [200]
+        },
+        "expect_body": { "type": "string" },
+        "timeout_ms": { "type": "number", "minimum": 100, "default": 5000 },
+        "severity": { "type": "string", "enum": ["P0", "P1", "P2", "INFO"], "default": "P1" },
+        "route": { "type": "string" },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    }
+  }
+}

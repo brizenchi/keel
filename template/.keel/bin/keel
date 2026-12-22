@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# keel — engineering standards for Git repositories.
+# keel — GitHub code & notification reliability for Git repositories.
 # https://github.com/brizenchi/keel  ·  MIT License
 #
-# This file is installed globally (install.sh) and copied into every project
-# as .keel/bin/keel, so teammates can run it without a global install.
+# Installed globally (install.sh) and copied into every project as .keel/bin/keel.
 set -euo pipefail
 # Compatible with bash 3.2 (macOS /bin/bash): empty arrays are expanded as
 # ${a[@]+"${a[@]}"} because "${a[@]}" fails under `set -u` there.
@@ -11,7 +10,9 @@ set -euo pipefail
 KEEL_CLI_VERSION="2.1.2"
 KEEL_SOURCE=${KEEL_SOURCE:-gh:brizenchi/keel}
 KEEL_COPIER_SPEC=${KEEL_COPIER_SPEC:-copier>=9.4,<10}
+CONFIG=keel.yml
 ANSWERS=.keel/answers.yml
+BASELINES=.keel/baselines.txt
 CHECKS=.keel/required-checks.txt
 RULESET_NAME=keel
 COMPONENTS=(docs backend ci commit-lint pr-contract secrets ratchets architecture hooks github pr-template issue-templates codeowners dependabot security-policy editorconfig gitignore ai release probes)
@@ -34,49 +35,29 @@ warn() { echo "  ${Y}!${N} $*"; }
 
 usage() {
   cat <<EOF
-${B}keel${N} ${KEEL_CLI_VERSION} — engineering standards for Git repositories
+${B}keel${N} ${KEEL_CLI_VERSION} — GitHub code & notification reliability for Git repositories
 
 ${B}Usage:${N} keel <command> [options]
 
-${B}Install and inspect${N}
-  init [--version REF] [--defaults] [-- COPIER_ARGS]   install keel into this repository
-  status                         installed version, components, hooks, GitHub settings
-  doctor                         check required and optional tools
+${B}Core commands${N}
+  init [--preset p1,p2] [--version REF] [--defaults] [-- COPIER_ARGS]
+                                 create keel.yml and GitHub workflows in this repo
+  sync [--github] [--dry-run] [--solo] [--approvals N] [--no-admin-bypass]
+                                 validate keel.yml, regenerate workflows & module AGENTS.md
+  check [--baseline | --prune | --strict-prune] [--base REF]
+        [--only schema,arch,rules,probes] [--probes] [--dry-run] [--heartbeat]
+                                 validate keel.yml, architecture boundaries, rules & probes
+  notify-test [--route p0_prod] [--provider feishu|slack|webhook] [--dry-run]
+              [--url URL] [--fallback-url URL] [--sign-secret SECRET]
+                                 end-to-end test reliable webhook delivery (retries, Feishu receipt, signing, fallback)
+  update [REF]                   upgrade keel via three-way merge (preserves keel.yml & baselines)
+  status                         version, presets, rules/actions, baseline debt & sync drift
 
-${B}Configure${N} ${D}(keeps the installed version; review with git diff afterwards)${N}
-  config                         re-answer all questions interactively
-  components                     list components and whether they are enabled
-  enable  <component>...         add components
-  disable <component>...         remove components (their files are deleted)
-  set <key>=<value>...           change answers, e.g. keel set default_branch=develop
-  add <list> <key=value|value>...  append to a list, e.g. keel add go_modules dir=services/api
-  remove <list> <dir|value>      remove an entry from a list
+${B}Presets${N} ${D}(pass to keel init --preset or list in keel.yml)${N}
+  go-backend · node-web · python-service · strict-pr · feishu-alerts · slack-alerts · production-service
 
-${B}Upgrade${N}
-  update [REF]                   move to the latest (or given) keel release, keeping local edits
-
-${B}Git and GitHub${N}
-  hooks                          install the local git hooks (lefthook)
-  github [--dry-run] [--solo] [--approvals N] [--no-admin-bypass] [--repo owner/name]
-                                 apply repository settings, branch ruleset and required checks
-  lint-commit [FILE | -m MSG]    check a commit message or PR title (Conventional Commits)
-
-${B}Modules, actions, architecture, constraints and notifications${N}
-  module add <dir> [--owner <@handle>] [--summary '<text>']
-                                 scaffold <dir>/AGENTS.md (never overwrites)
-  module list                    list module-level AGENTS.md files
-  action list | add <name> (--run '...' | --uses '...') [--dir ...] [--paths ...] [--required true|false] [--timeout N] | remove <name>
-                                 manage custom GitHub Actions wired into keel.yml
-  arch list | check | init | prune | add-rule <id> --from '<glob>' --forbid '<pattern>' --message '<why>'
-                                 executable module import boundaries (.keel/architecture.yml)
-  ratchet init | check | prune   run constraints engine against monotonic debt baseline
-  rule list | add <id> --type pattern|path-immutable|co-change|root-guard ... | enable <id> | disable <id> | remove <id>
-                                 manage constraint rules in .keel/ratchets.yml
-  probe run [--config FILE] [--state FILE] [--dry-run] [--heartbeat]
-                                 validate ops/probes.yml, run checks, preview or send alerts
-  notify test [--route p0_prod] [--provider feishu|slack|webhook] [--dry-run]
-                                 end-to-end test for reliable webhook delivery (retries, Feishu receipt, signing, fallback)
-
+${B}Advanced / compatibility${N}
+  doctor | hooks | github | config | components | enable | disable | set | add | remove | lint-commit
   version | help
 
 ${B}Environment${N}
@@ -164,13 +145,1583 @@ component_on() { # component_on <components JSON> <name>
   if is_flag "$2"; then [ "$(answer "$2")" != false ]; else grep -q "\"$2\"" <<<"$1"; fi
 }
 
-# ------------------------------------------------------------------ commands
+# ------------------------------------------------------------------ shared Python engine
+
+keel_engine() {
+  py "$@" <<'PY'
+from __future__ import annotations
+import ast
+import base64
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import posixpath
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import yaml
+
+ALL_COMPONENTS = [
+    "docs", "ci", "commit-lint", "pr-contract", "secrets", "ratchets", "architecture",
+    "hooks", "github", "pr-template", "issue-templates", "codeowners", "dependabot",
+    "security-policy", "editorconfig", "gitignore", "ai", "release", "probes",
+]
+DEFAULT_COMPONENTS = [
+    "docs", "ci", "commit-lint", "pr-contract", "secrets", "ratchets", "architecture",
+    "hooks", "github", "pr-template", "issue-templates", "codeowners", "dependabot",
+    "security-policy", "editorconfig", "gitignore", "ai",
+]
+DEFAULT_EXCLUDES = [
+    ".git/**", ".keel/**", "vendor/**", "node_modules/**", "dist/**", "build/**", ".venv/**", "**/*.min.js",
+]
+DEFAULT_ROUTES = {
+    "p0_prod": "ALERT_WEBHOOK_P0_PROD",
+    "release_git": "ALERT_WEBHOOK_RELEASE_GIT",
+    "data_pipeline": "ALERT_WEBHOOK_DATA_PIPELINE",
+    "db_errors": "ALERT_WEBHOOK_DB_ERRORS",
+    "ext_api": "ALERT_WEBHOOK_EXT_API",
+    "heartbeat": "ALERT_WEBHOOK_HEARTBEAT",
+}
+VALID_PRESETS = (
+    "go-backend",
+    "node-web",
+    "python-service",
+    "strict-pr",
+    "feishu-alerts",
+    "slack-alerts",
+    "production-service",
+)
+
+SQL_CONCAT_RULE = {
+    "type": "pattern",
+    "enabled": True,
+    "reason": "Build SQL with parameterized queries instead of string interpolation or concatenation.",
+    "include": ["**/*.go", "**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"],
+    "exclude": ["**/*_test.go", "**/tests/**", "**/test_*.py", "**/*_test.py", "**/*.test.*", "**/*.spec.*"],
+    "pattern": r'(?i)(fmt\.Sprintf\s*\([^)]*\b(SELECT|INSERT|UPDATE|DELETE)\b|\bf["\'][^"\']*\b(SELECT|INSERT|UPDATE|DELETE)\b[^"\']*\{|`[^`]*\b(SELECT|INSERT|UPDATE|DELETE)\b[^`]*\$\{|["\']\s*(SELECT|INSERT|UPDATE|DELETE)\b[^"\']*["\']\s*\+)',
+}
+SQL_IMMUTABLE_RULE = {
+    "type": "path-immutable",
+    "enabled": True,
+    "reason": "Never modify or delete committed SQL migration files; add a new migration instead.",
+    "include": ["migrations/**/*.sql", "**/migrations/**/*.sql", "db/migrate/**/*.sql", "**/db/migrate/**/*.sql"],
+}
+
+PRESET_RULES: dict[str, dict[str, dict[str, object]]] = {
+    "go-backend": {
+        "sql-string-concat": SQL_CONCAT_RULE,
+        "sql-migration-immutable": SQL_IMMUTABLE_RULE,
+        "logging-contract-go": {
+            "type": "pattern",
+            "enabled": True,
+            "reason": "Use structured logging (slog) instead of fmt.Print* in production Go code.",
+            "include": ["**/*.go"],
+            "exclude": ["**/*_test.go", "cmd/**", "**/cmd/**", "scripts/**"],
+            "pattern": r"\bfmt\.Print(?:f|ln)?\s*\(",
+        },
+        "flaky-tests-go": {
+            "type": "pattern",
+            "enabled": True,
+            "reason": "Avoid bare time.Sleep in Go tests; wait on explicit conditions or inject a clock.",
+            "include": ["**/*_test.go"],
+            "pattern": r"\btime\.Sleep\s*\(",
+        },
+    },
+    "node-web": {
+        "logging-contract-node": {
+            "type": "pattern",
+            "enabled": True,
+            "reason": "Use the structured logger instead of console.log in production JS/TS code.",
+            "include": ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"],
+            "exclude": ["**/*.test.*", "**/*.spec.*", "**/tests/**", "scripts/**"],
+            "pattern": r"\bconsole\.log\s*\(",
+        },
+        "flaky-tests-node": {
+            "type": "pattern",
+            "enabled": True,
+            "reason": "Avoid bare setTimeout polling in JS/TS tests; await explicit conditions or fake timers.",
+            "include": ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.spec.ts", "**/*.spec.tsx", "**/*.spec.js"],
+            "pattern": r"\bsetTimeout\s*\(",
+        },
+    },
+    "python-service": {
+        "sql-string-concat": SQL_CONCAT_RULE,
+        "sql-migration-immutable": SQL_IMMUTABLE_RULE,
+        "logging-contract-python": {
+            "type": "pattern",
+            "enabled": True,
+            "reason": "Use the structured logger instead of bare print() in production Python code.",
+            "include": ["**/*.py"],
+            "exclude": ["**/tests/**", "tests/**", "**/test_*.py", "**/*_test.py", "scripts/**"],
+            "pattern": r"^\s*print\s*\(",
+        },
+        "flaky-tests-python": {
+            "type": "pattern",
+            "enabled": True,
+            "reason": "Avoid bare time.sleep in Python tests; wait on explicit conditions or inject a clock.",
+            "include": ["tests/**/*.py", "**/tests/**/*.py", "**/test_*.py", "**/*_test.py"],
+            "pattern": r"\btime\.sleep\s*\(",
+        },
+    },
+}
+
+
+def glob_to_regex(pat: str) -> re.Pattern[str]:
+    pat = pat.replace("\\", "/")
+    while pat.startswith("./"):
+        pat = pat[2:]
+    pat = pat.lstrip("/")
+    out = ["^"]
+    idx, n = 0, len(pat)
+    while idx < n:
+        if pat[idx:idx+3] == "**/":
+            out.append("(?:.*/)?"); idx += 3
+        elif pat[idx:idx+2] == "**":
+            out.append(".*"); idx += 2
+        elif pat[idx] == "*":
+            out.append("[^/]*"); idx += 1
+        elif pat[idx] == "?":
+            out.append("[^/]"); idx += 1
+        else:
+            out.append(re.escape(pat[idx])); idx += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def match_any(val: str, pats: list[re.Pattern[str]]) -> bool:
+    return any(p.match(val) for p in pats)
+
+
+def norm_rule_type(raw: str) -> str:
+    t = raw.strip().lower()
+    if t in ("regex", "pattern"):
+        return "pattern"
+    if t in ("git-diff-immutable", "path-immutable"):
+        return "path-immutable"
+    return t
+
+
+def load_yaml_file(path: str) -> dict[str, object]:
+    p = pathlib.Path(path)
+    if not p.is_file():
+        sys.exit(f"error: config file not found: {path} (run `keel init` first)")
+    try:
+        data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        sys.exit(f"error: failed to parse {path}: {exc}")
+    if not isinstance(data, dict):
+        sys.exit(f"error: {path} must be a YAML mapping")
+    return data
+
+
+def validate_keel_yml(cfg: dict[str, object], path: str = "keel.yml") -> list[str]:
+    errs: list[str] = []
+    allowed_top = {
+        "version", "presets", "github", "components", "backend",
+        "languages", "actions", "architecture", "rules", "release", "notify", "probes",
+    }
+    for k in cfg.keys():
+        if k not in allowed_top:
+            errs.append(f"{path}: unknown top-level key '{k}' (allowed: {', '.join(sorted(allowed_top))})")
+
+    if cfg.get("version") != 1:
+        errs.append(f"{path}: 'version' must be 1 (got {cfg.get('version')!r})")
+
+    presets = cfg.get("presets") or []
+    if not isinstance(presets, list):
+        errs.append(f"{path}: 'presets' must be a list")
+    else:
+        for pr in presets:
+            if pr not in VALID_PRESETS:
+                errs.append(f"{path}: unknown preset {pr!r} (valid: {', '.join(VALID_PRESETS)})")
+
+    gh = cfg.get("github")
+    if gh is not None:
+        if not isinstance(gh, dict):
+            errs.append(f"{path}: 'github' must be a mapping")
+        else:
+            allowed_gh = {"repo", "branch", "require_issue", "aggregate_gate", "skip_draft", "ci_mode", "ci_caller_job", "codeowners", "commit_scopes"}
+            for k in gh.keys():
+                if k not in allowed_gh:
+                    errs.append(f"{path}: unknown key 'github.{k}'")
+            repo = gh.get("repo")
+            if repo is not None and (not isinstance(repo, str) or not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo)):
+                errs.append(f"{path}: 'github.repo' must match owner/name (got {repo!r})")
+            for bk in ("require_issue", "aggregate_gate", "skip_draft"):
+                if bk in gh and not isinstance(gh[bk], bool):
+                    errs.append(f"{path}: 'github.{bk}' must be a boolean")
+            if "ci_mode" in gh and gh["ci_mode"] not in ("standalone", "reusable"):
+                errs.append(f"{path}: 'github.ci_mode' must be 'standalone' or 'reusable'")
+
+    comps = cfg.get("components")
+    if comps is not None:
+        if not isinstance(comps, list):
+            errs.append(f"{path}: 'components' must be a list")
+        else:
+            for c in comps:
+                if c not in ALL_COMPONENTS:
+                    errs.append(f"{path}: unknown component {c!r} in 'components'")
+
+    if "backend" in cfg and not isinstance(cfg["backend"], bool):
+        errs.append(f"{path}: 'backend' must be a boolean")
+
+    langs = cfg.get("languages")
+    if langs is not None:
+        if not isinstance(langs, dict):
+            errs.append(f"{path}: 'languages' must be a mapping (keys: go, node, python)")
+        else:
+            for lk, entries in langs.items():
+                if lk not in ("go", "node", "python"):
+                    errs.append(f"{path}: unsupported language '{lk}' (supported: go, node, python)")
+                    continue
+                if entries is None:
+                    continue
+                if not isinstance(entries, list):
+                    errs.append(f"{path}: 'languages.{lk}' must be a list of project mappings")
+                    continue
+                for idx, e in enumerate(entries):
+                    if not isinstance(e, dict) or not e.get("dir"):
+                        errs.append(f"{path}: 'languages.{lk}[{idx}]' must be a mapping with 'dir'")
+
+    actions = cfg.get("actions")
+    if actions is not None:
+        if not isinstance(actions, dict):
+            errs.append(f"{path}: 'actions' must be a mapping keyed by action name")
+        else:
+            for name, act in actions.items():
+                if not re.match(r"^[A-Za-z0-9._-]+$", str(name)):
+                    errs.append(f"{path}: invalid action name '{name}'")
+                if not isinstance(act, dict):
+                    errs.append(f"{path}: 'actions.{name}' must be a mapping")
+                    continue
+                has_run = bool(act.get("run"))
+                has_uses = bool(act.get("uses"))
+                if has_run == has_uses:
+                    errs.append(f"{path}: 'actions.{name}' must specify exactly one of 'run' or 'uses'")
+                if "required" in act and not isinstance(act["required"], bool):
+                    errs.append(f"{path}: 'actions.{name}.required' must be a boolean")
+                if "timeout" in act:
+                    t = act["timeout"]
+                    if not isinstance(t, int) or isinstance(t, bool) or t <= 0 or t > 60:
+                        errs.append(f"{path}: 'actions.{name}.timeout' must be an integer between 1 and 60")
+
+    arch = cfg.get("architecture")
+    if arch is not None:
+        if not isinstance(arch, dict):
+            errs.append(f"{path}: 'architecture' must be a mapping")
+        else:
+            mods = arch.get("modules")
+            if mods is not None:
+                if not isinstance(mods, list):
+                    errs.append(f"{path}: 'architecture.modules' must be a list")
+                else:
+                    for idx, m in enumerate(mods):
+                        if not isinstance(m, dict) or not isinstance(m.get("path"), str) or not m["path"].strip():
+                            errs.append(f"{path}: 'architecture.modules[{idx}]' requires a non-empty 'path'")
+            forbids = arch.get("forbid")
+            if forbids is not None:
+                if not isinstance(forbids, list):
+                    errs.append(f"{path}: 'architecture.forbid' must be a list")
+                else:
+                    for idx, f in enumerate(forbids):
+                        if not isinstance(f, dict):
+                            errs.append(f"{path}: 'architecture.forbid[{idx}]' must be a mapping")
+                            continue
+                        if not f.get("id") or not f.get("from") or not f.get("import"):
+                            errs.append(f"{path}: 'architecture.forbid[{idx}]' requires 'id', 'from', and 'import'")
+
+    rules = cfg.get("rules")
+    if rules is not None:
+        if not isinstance(rules, dict):
+            errs.append(f"{path}: 'rules' must be a mapping keyed by rule id")
+        else:
+            preset_ids = set()
+            for pr in (presets if isinstance(presets, list) else []):
+                preset_ids.update(PRESET_RULES.get(pr, {}).keys())
+            for rid, r in rules.items():
+                if not isinstance(r, dict):
+                    errs.append(f"{path}: 'rules.{rid}' must be a mapping")
+                    continue
+                if "enabled" in r and not isinstance(r["enabled"], bool):
+                    errs.append(f"{path}: 'rules.{rid}.enabled' must be a boolean")
+                if r.get("enabled") is False and rid in preset_ids and "type" not in r:
+                    continue
+                rtype = r.get("type")
+                if rtype is None and rid in preset_ids:
+                    rtype = PRESET_RULES[next(p for p in presets if rid in PRESET_RULES.get(p, {}))][rid]["type"]
+                if rtype is None:
+                    errs.append(f"{path}: 'rules.{rid}' requires 'type' (pattern | path-immutable | co-change | root-guard)")
+                    continue
+                nt = norm_rule_type(str(rtype))
+                if nt not in ("pattern", "path-immutable", "co-change", "root-guard"):
+                    errs.append(f"{path}: 'rules.{rid}.type' invalid: {rtype!r}")
+                elif nt == "pattern":
+                    pat = r.get("pattern")
+                    if pat is None and rid not in preset_ids:
+                        errs.append(f"{path}: 'rules.{rid}' (pattern) requires 'pattern'")
+                    elif pat is not None:
+                        try:
+                            re.compile(str(pat))
+                        except re.error as exc:
+                            errs.append(f"{path}: 'rules.{rid}.pattern' invalid regex: {exc}")
+                elif nt == "path-immutable":
+                    if not r.get("include") and rid not in preset_ids:
+                        errs.append(f"{path}: 'rules.{rid}' (path-immutable) requires 'include'")
+                elif nt == "co-change":
+                    if not r.get("when") or not r.get("require"):
+                        errs.append(f"{path}: 'rules.{rid}' (co-change) requires both 'when' and 'require'")
+                elif nt == "root-guard":
+                    if not r.get("allow"):
+                        errs.append(f"{path}: 'rules.{rid}' (root-guard) requires 'allow'")
+
+    notify = cfg.get("notify")
+    effective_routes = dict(DEFAULT_ROUTES)
+    if notify is not None:
+        if not isinstance(notify, dict):
+            errs.append(f"{path}: 'notify' must be a mapping")
+        else:
+            prov = notify.get("provider")
+            if prov is not None and str(prov).lower() not in ("feishu", "slack", "webhook"):
+                errs.append(f"{path}: 'notify.provider' must be feishu, slack, or webhook")
+            rts = notify.get("routes")
+            if rts is not None:
+                if not isinstance(rts, dict):
+                    errs.append(f"{path}: 'notify.routes' must be a mapping")
+                else:
+                    effective_routes.update({str(k): str(v) for k, v in rts.items()})
+
+    probes = cfg.get("probes")
+    if probes is not None:
+        if not isinstance(probes, dict):
+            errs.append(f"{path}: 'probes' must be a mapping")
+        else:
+            for kind in ("endpoints", "vendors"):
+                items = probes.get(kind)
+                if items is None:
+                    continue
+                if not isinstance(items, list):
+                    errs.append(f"{path}: 'probes.{kind}' must be a list")
+                    continue
+                for idx, item in enumerate(items):
+                    if not isinstance(item, dict):
+                        errs.append(f"{path}: 'probes.{kind}[{idx}]' must be a mapping")
+                        continue
+                    name = item.get("name")
+                    url = item.get("url")
+                    if not isinstance(name, str) or not name.strip():
+                        errs.append(f"{path}: 'probes.{kind}[{idx}]' requires 'name'")
+                    if not isinstance(url, str) or not (url.startswith("http://") or url.startswith("https://")):
+                        errs.append(f"{path}: 'probes.{kind}[{idx}]' requires an http(s):// 'url'")
+                    rt = item.get("route")
+                    if rt is not None and str(rt) not in effective_routes:
+                        errs.append(f"{path}: 'probes.{kind}[{idx}]' references unknown route {rt!r}")
+
+    return errs
+
+
+def resolve_effective(cfg: dict[str, object]) -> dict[str, object]:
+    presets = [str(p) for p in (cfg.get("presets") or [])]
+    gh = dict(cfg.get("github") or {})
+    notify_cfg = dict(cfg.get("notify") or {})
+    rel_cfg = dict(cfg.get("release") or {})
+    langs_cfg = dict(cfg.get("languages") or {})
+
+    # Components
+    if "components" in cfg and cfg["components"] is not None:
+        comps = list(cfg["components"])
+    else:
+        comps = list(DEFAULT_COMPONENTS)
+    if "strict-pr" in presets:
+        for c in ("issue-templates", "pr-contract"):
+            if c not in comps:
+                comps.append(c)
+    if "production-service" in presets:
+        for c in ("release", "probes"):
+            if c not in comps:
+                comps.append(c)
+    comps = [c for c in ALL_COMPONENTS if c in set(comps)]
+
+    # Backend flag
+    if "backend" in cfg and cfg["backend"] is not None:
+        backend = bool(cfg["backend"])
+    elif "go-backend" in presets or "python-service" in presets:
+        backend = True
+    else:
+        backend = True
+
+    # Languages
+    go_mods = list(langs_cfg.get("go") or [])
+    node_projs = list(langs_cfg.get("node") or [])
+    py_projs = list(langs_cfg.get("python") or [])
+    if "go-backend" in presets and not go_mods:
+        go_mods = [{"dir": "."}]
+    if "node-web" in presets and not node_projs:
+        node_projs = [{"dir": "."}]
+    if "python-service" in presets and not py_projs:
+        py_projs = [{"dir": "."}]
+
+    languages = []
+    if go_mods:
+        languages.append("go")
+    if node_projs:
+        languages.append("node")
+    if py_projs:
+        languages.append("python")
+
+    # Custom actions
+    custom_actions = []
+    for name, act in (cfg.get("actions") or {}).items():
+        if not isinstance(act, dict):
+            continue
+        item: dict[str, object] = {"name": str(name)}
+        if act.get("run"):
+            item["run"] = str(act["run"])
+        if act.get("uses"):
+            item["uses"] = str(act["uses"])
+        wdir = act.get("dir") or act.get("working_directory")
+        if wdir:
+            item["working_directory"] = str(wdir)
+        if act.get("paths"):
+            p = act["paths"]
+            item["paths"] = [p] if isinstance(p, str) else [str(x) for x in p]
+        if "required" in act:
+            item["required"] = bool(act["required"])
+        if "timeout" in act:
+            item["timeout"] = int(act["timeout"])
+        custom_actions.append(item)
+
+    # Notify
+    default_provider = "slack" if ("slack-alerts" in presets and "feishu-alerts" not in presets) else "feishu"
+    provider = str(notify_cfg.get("provider") or default_provider).lower()
+    routes = dict(DEFAULT_ROUTES)
+    if isinstance(notify_cfg.get("routes"), dict):
+        routes.update({str(k): str(v) for k, v in notify_cfg["routes"].items()})
+    raw_main_fail = notify_cfg.get("on_main_fail", "p0_prod")
+    on_main_fail = "" if raw_main_fail is False or raw_main_fail is None else str(raw_main_fail).strip()
+    on_main_fail_secret = routes.get(on_main_fail, "ALERT_WEBHOOK_P0_PROD") if on_main_fail else ""
+
+    # PR issue requirement
+    if "require_issue" in gh:
+        require_issue = bool(gh["require_issue"])
+    else:
+        require_issue = "strict-pr" in presets
+
+    # Effective rules (presets merged with explicit rules in keel.yml)
+    merged_rules: dict[str, dict[str, object]] = {}
+    for pr in presets:
+        for rid, rdef in PRESET_RULES.get(pr, {}).items():
+            merged_rules[rid] = dict(rdef)
+    # If no language preset is explicitly listed, apply language-appropriate defaults when ratchets enabled?
+    # Keep it strictly predictable: presets + explicit rules, AND if presets is empty and languages/backend set,
+    # apply matching baseline rules for configured languages so zero-preset repos still get built-in protection.
+    if not any(p in presets for p in ("go-backend", "node-web", "python-service")):
+        if backend:
+            merged_rules.setdefault("sql-string-concat", dict(SQL_CONCAT_RULE))
+            merged_rules.setdefault("sql-migration-immutable", dict(SQL_IMMUTABLE_RULE))
+        if "go" in languages or not languages:
+            for rid in ("logging-contract-go", "flaky-tests-go"):
+                merged_rules.setdefault(rid, dict(PRESET_RULES["go-backend"][rid]))
+        if "node" in languages or not languages:
+            for rid in ("logging-contract-node", "flaky-tests-node"):
+                merged_rules.setdefault(rid, dict(PRESET_RULES["node-web"][rid]))
+        if "python" in languages or not languages:
+            for rid in ("logging-contract-python", "flaky-tests-python"):
+                merged_rules.setdefault(rid, dict(PRESET_RULES["python-service"][rid]))
+
+    for rid, rdef in (cfg.get("rules") or {}).items():
+        if not isinstance(rdef, dict):
+            continue
+        if rid in merged_rules:
+            combined = dict(merged_rules[rid])
+            combined.update(rdef)
+            merged_rules[rid] = combined
+        else:
+            entry = dict(rdef)
+            entry.setdefault("enabled", True)
+            merged_rules[rid] = entry
+
+    rules_list = [{"id": rid, **rdef} for rid, rdef in merged_rules.items()]
+
+    # Effective Copier answers mapping
+    answers: dict[str, object] = {
+        "presets": presets,
+        "components": comps,
+        "backend": backend,
+        "languages": languages,
+        "custom_actions": custom_actions,
+        "require_linked_issue": require_issue,
+        "ci_mode": str(gh.get("ci_mode") or "standalone"),
+        "ci_caller_job": str(gh.get("ci_caller_job") or "keel"),
+        "ci_aggregate_gate": bool(gh.get("aggregate_gate", True)),
+        "ci_skip_draft": bool(gh.get("skip_draft", True)),
+        "alert_provider": provider,
+        "notify_on_main_fail": on_main_fail,
+        "notify_on_main_fail_secret": on_main_fail_secret,
+    }
+    if gh.get("repo"):
+        answers["github_repo"] = str(gh["repo"])
+    if gh.get("branch"):
+        answers["default_branch"] = str(gh["branch"])
+    if "codeowners" in gh and gh["codeowners"] is not None:
+        answers["codeowners"] = str(gh["codeowners"])
+    if "commit_scopes" in gh and gh["commit_scopes"] is not None:
+        answers["commit_scopes"] = list(gh["commit_scopes"])
+    if go_mods:
+        answers["go_modules"] = go_mods
+    if node_projs:
+        answers["node_projects"] = node_projs
+    if py_projs:
+        answers["python_projects"] = py_projs
+    if "release" in comps:
+        answers["release_health_url"] = str(rel_cfg.get("health_url") or "")
+        answers["release_expect_status"] = str(rel_cfg.get("expect_status") if rel_cfg.get("expect_status") is not None else "200")
+        answers["release_expect_body"] = str(rel_cfg.get("expect_body") or "")
+        answers["release_smoke_cmd"] = str(rel_cfg.get("smoke_cmd") or "")
+
+    arch_cfg = dict(cfg.get("architecture") or {})
+    return {
+        "presets": presets,
+        "answers": answers,
+        "rules": rules_list,
+        "architecture": {
+            "exclude": list(arch_cfg.get("exclude") or []),
+            "modules": list(arch_cfg.get("modules") or []),
+            "forbid": list(arch_cfg.get("forbid") or []),
+        },
+        "notify": {
+            "provider": provider,
+            "on_main_fail": on_main_fail,
+            "routes": routes,
+            "retries": max(1, int(notify_cfg.get("retries", 3))),
+            "retry_delay_seconds": max(0.0, float(notify_cfg.get("retry_delay_seconds", 1.0))),
+        },
+        "probes": dict(cfg.get("probes") or {}),
+    }
+
+
+def scaffold_modules(modules: list[dict[str, object]], dry_run: bool = False) -> list[str]:
+    created: list[str] = []
+    for m in modules:
+        raw = str(m.get("path", "")).strip()
+        while raw.startswith("./"):
+            raw = raw[2:]
+        raw = raw.rstrip("/")
+        if not raw or raw == "." or raw.startswith("/") or ".." in raw.split("/"):
+            sys.exit(f"error: invalid architecture.modules path {m.get('path')!r}")
+        target = pathlib.Path(raw) / "AGENTS.md"
+        if target.exists():
+            continue
+        if dry_run:
+            created.append(str(target))
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        owner = str(m.get("owner") or "TBD")
+        summary = str(m.get("summary") or "One-line description of what this module owns.")
+        target.write_text(
+            f"# {raw} — Module Guide\n\n"
+            f"- **Owner**: {owner}\n"
+            f"- **Summary**: {summary}\n\n"
+            f"## Boundaries & Ownership\n\n"
+            f"- **Owns**: <!-- responsibilities, public entry points, owned data/state -->\n"
+            f"- **Does not own**: <!-- explicit out-of-scope concerns owned by other modules -->\n"
+            f"- **Allowed dependencies**: <!-- internal modules or external services this module may call -->\n\n"
+            f"## Invariants (Must Never Break)\n\n"
+            f"- <!-- Critical rules: state transitions, idempotency, ownership/auth checks, schema contracts -->\n\n"
+            f"## Traps That Already Cost Us\n\n"
+            f"- <!-- Real bugs, subtle edge cases, or surprising behaviour discovered in this module -->\n",
+            encoding="utf-8",
+        )
+        created.append(str(target))
+    return created
+
+
+# ---- Reliable notification engine (shared by check --probes and notify-test)
+
+def sign_feishu(payload: dict[str, object], secret: str) -> dict[str, object]:
+    if not secret:
+        return payload
+    out = dict(payload)
+    ts = str(int(time.time()))
+    sig_key = f"{ts}\n{secret}".encode("utf-8")
+    sig = base64.b64encode(hmac.new(sig_key, b"", digestmod=hashlib.sha256).digest()).decode("utf-8")
+    out["timestamp"] = ts
+    out["sign"] = sig
+    return out
+
+
+def build_notify_payload(provider: str, title: str, detail: str, color: str, sign_secret: str, meta: dict[str, object]) -> dict[str, object]:
+    if provider == "feishu":
+        return sign_feishu({
+            "msg_type": "interactive",
+            "card": {
+                "header": {"title": {"tag": "plain_text", "content": title}, "template": color},
+                "elements": [{"tag": "markdown", "content": detail}],
+            },
+        }, sign_secret)
+    if provider == "slack":
+        return {
+            "text": f"{title}\n{detail}",
+            "blocks": [
+                {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
+                {"type": "section", "text": {"type": "mrkdwn", "text": detail}},
+            ],
+        }
+    return {"title": title, "detail": detail, **meta}
+
+
+def validate_receipt(provider: str, status: int, body: str) -> tuple[bool, bool, str]:
+    if status == 429 or status >= 500:
+        return False, True, f"HTTP {status}: {body[:200]}"
+    if status < 200 or status >= 300:
+        return False, False, f"HTTP {status}: {body[:200]}"
+    if provider == "feishu":
+        try:
+            parsed = json.loads(body) if body.strip() else {}
+        except json.JSONDecodeError:
+            return False, False, f"Feishu returned non-JSON on HTTP {status}: {body[:200]}"
+        if not isinstance(parsed, dict) or (parsed.get("code") != 0 and parsed.get("StatusCode") != 0):
+            err_code = parsed.get("code", parsed.get("StatusCode")) if isinstance(parsed, dict) else "?"
+            msg = (parsed.get("msg") or parsed.get("StatusMessage") or body[:200]) if isinstance(parsed, dict) else body[:200]
+            return False, False, f"Feishu error code={err_code}: {msg}"
+        return True, False, f"HTTP {status} (feishu ok)"
+    if provider == "slack":
+        stripped = body.strip()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict) and parsed.get("ok") is False:
+                    return False, False, f"Slack error: {parsed.get('error', stripped[:200])}"
+            except json.JSONDecodeError:
+                pass
+    return True, False, f"HTTP {status}"
+
+
+def send_reliable(
+    provider: str,
+    primary_url: str,
+    fallback_url: str,
+    sign_secret: str,
+    title: str,
+    detail: str,
+    color: str,
+    meta: dict[str, object],
+    retries: int,
+    retry_delay: float,
+    user_agent: str = "keel-notify/1",
+) -> tuple[bool, int, bool, str]:
+    def post_one(url: str, card_title: str, card_detail: str) -> tuple[bool, int, str]:
+        last_det = ""
+        for attempt in range(1, retries + 1):
+            payload = build_notify_payload(provider, card_title, card_detail, color, sign_secret, meta)
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "User-Agent": user_agent},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    status = resp.getcode()
+                    body = resp.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as exc:
+                status = exc.code
+                body = exc.read().decode("utf-8", errors="replace")
+            except Exception as exc:
+                last_det = f"network error: {exc}"
+                if attempt < retries:
+                    time.sleep(retry_delay * (2 ** (attempt - 1)))
+                continue
+            ok_r, retryable, det = validate_receipt(provider, status, body)
+            if ok_r:
+                return True, attempt, det
+            last_det = det
+            if retryable and attempt < retries:
+                time.sleep(retry_delay * (2 ** (attempt - 1)))
+            elif not retryable:
+                return False, attempt, last_det
+        return False, retries, last_det
+
+    delivered = False
+    used_fb = False
+    attempts = 0
+    final_det = ""
+    if primary_url:
+        ok_p, att_p, det_p = post_one(primary_url, title, detail)
+        attempts += att_p
+        if ok_p:
+            delivered = True
+            final_det = det_p
+        else:
+            final_det = f"primary failed ({det_p})"
+    if not delivered and fallback_url:
+        used_fb = True
+        fb_title = f"[FALLBACK] {title}" if primary_url else title
+        fb_detail = f"{detail}\n\n_Primary error: {final_det}_" if primary_url else detail
+        ok_f, att_f, det_f = post_one(fallback_url, fb_title, fb_detail)
+        attempts += att_f
+        if ok_f:
+            delivered = True
+            final_det = f"delivered via fallback ({det_f})"
+        else:
+            final_det = f"{final_det}; fallback failed ({det_f})" if primary_url else f"fallback failed ({det_f})"
+    return delivered, attempts, used_fb, final_det
+
+
+# ---- Static import extractors & scanners
+
+def list_repo_files(tracked_only: bool) -> list[str]:
+    cmd = ["git", "ls-files"] if tracked_only else ["git", "ls-files", "-co", "--exclude-standard"]
+    out = subprocess.check_output(cmd, text=True).splitlines()
+    return sorted({p.replace("\\", "/") for p in out if p and pathlib.Path(p).is_file()})
+
+
+def is_binary(path: pathlib.Path) -> bool:
+    try:
+        return b"\x00" in path.read_bytes()[:4096]
+    except OSError:
+        return True
+
+
+def extract_go_imports(text: str) -> list[tuple[int, str]]:
+    results: list[tuple[int, str]] = []
+    in_block = False
+    in_comment = False
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw
+        if in_comment:
+            if "*/" in line:
+                line = line.split("*/", 1)[1]
+                in_comment = False
+            else:
+                continue
+        while "/*" in line:
+            before, rest_part = line.split("/*", 1)
+            if "*/" in rest_part:
+                line = before + " " + rest_part.split("*/", 1)[1]
+            else:
+                line = before
+                in_comment = True
+                break
+        line = line.split("//", 1)[0].strip()
+        if not line:
+            continue
+        if in_block:
+            if line.startswith(")"):
+                in_block = False
+                continue
+            m = re.search(r'"([^"]+)"', line)
+            if m:
+                results.append((lineno, m.group(1)))
+            if ")" in line:
+                in_block = False
+            continue
+        if re.match(r"^import\s*\(", line):
+            in_block = True
+            m = re.search(r'"([^"]+)"', line)
+            if m:
+                results.append((lineno, m.group(1)))
+            if ")" in line:
+                in_block = False
+        else:
+            m = re.match(r'^import\s+(?:[A-Za-z0-9_.]+\s+)?"([^"]+)"', line)
+            if m:
+                results.append((lineno, m.group(1)))
+    return results
+
+
+def extract_ts_js_imports(rel: str, text: str) -> list[tuple[int, list[str]]]:
+    def blank_comment(m: re.Match[str]) -> str:
+        return "\n" * m.group(0).count("\n")
+    cleaned = re.sub(r"/\*.*?\*/", blank_comment, text, flags=re.S)
+    cleaned = re.sub(r"(?m)//[^\n]*$", "", cleaned)
+    patterns = [
+        re.compile(r"""(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s+["']([^"']+)["']""", re.M),
+        re.compile(r"""(?:^|[;\n])\s*import\s+["']([^"']+)["']""", re.M),
+        re.compile(r"""\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)"""),
+    ]
+    seen: set[tuple[int, str]] = set()
+    results: list[tuple[int, list[str]]] = []
+    rel_dir = posixpath.dirname(rel)
+    for pat in patterns:
+        for m in pat.finditer(cleaned):
+            spec = m.group(1).strip()
+            lineno = cleaned[:m.end(1)].count("\n") + 1
+            if (lineno, spec) in seen:
+                continue
+            seen.add((lineno, spec))
+            cands = [spec]
+            if spec.startswith("."):
+                resolved = posixpath.normpath(posixpath.join(rel_dir, spec))
+                if resolved not in cands:
+                    cands.append(resolved)
+            results.append((lineno, cands))
+    results.sort(key=lambda x: x[0])
+    return results
+
+
+def extract_python_imports(text: str) -> list[tuple[int, str]]:
+    results: list[tuple[int, str]] = []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        for lineno, line in enumerate(text.splitlines(), 1):
+            m = re.match(r"^\s*import\s+([A-Za-z0-9_.,\s]+)", line)
+            if m:
+                for part in m.group(1).split(","):
+                    mod = part.strip().split()[0]
+                    if mod:
+                        results.append((lineno, mod))
+            m2 = re.match(r"^\s*from\s+(\.*[A-Za-z0-9_.]*)\s+import\b", line)
+            if m2 and m2.group(1):
+                results.append((lineno, m2.group(1)))
+        return results
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                results.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            prefix = "." * node.level
+            if node.module:
+                results.append((node.lineno, prefix + node.module))
+            else:
+                for alias in node.names:
+                    results.append((node.lineno, prefix + alias.name))
+    results.sort(key=lambda x: x[0])
+    return results
+
+
+def import_matches(target: str, pattern: str) -> bool:
+    pat = pattern.strip()
+    if any(ch in pat for ch in ("*", "?", "[")):
+        return bool(glob_to_regex(pat).match(target))
+    if target == pat or target.startswith(pat + "/") or target.startswith(pat + "."):
+        return True
+    if ("/" + pat + "/") in ("/" + target + "/") or target.endswith("/" + pat):
+        return True
+    return False
+
+
+def scan_arch(arch_cfg: dict[str, object], files: list[str]) -> list[dict[str, object]]:
+    global_ex = [glob_to_regex(p) for p in (DEFAULT_EXCLUDES + list(arch_cfg.get("exclude") or []))]
+    forbids = [r for r in (arch_cfg.get("forbid") or []) if isinstance(r, dict) and r.get("enabled", True)]
+    findings: list[dict[str, object]] = []
+    for rule in forbids:
+        rid = str(rule["id"])
+        reason = str(rule.get("reason") or rule.get("message") or "Forbidden import boundary violation.")
+        raw_from = rule.get("from")
+        from_list = [raw_from] if isinstance(raw_from, str) else list(raw_from or [])
+        from_pats = [glob_to_regex(str(p)) for p in from_list]
+        exc_pats = [glob_to_regex(str(p)) for p in (rule.get("exclude") or [])]
+        raw_imp = rule.get("import")
+        imp_list = [str(raw_imp)] if isinstance(raw_imp, str) else [str(x) for x in (raw_imp or [])]
+        allow_re = re.compile(r"keel:allow\s+(?:" + re.escape(rid) + r"|all)\b")
+        for rel in files:
+            if match_any(rel, global_ex) or match_any(rel, exc_pats):
+                continue
+            if not from_pats or not match_any(rel, from_pats):
+                continue
+            ext = pathlib.Path(rel).suffix.lower()
+            if ext not in (".go", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py"):
+                continue
+            try:
+                text = pathlib.Path(rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            lines = text.splitlines()
+            if ext == ".go":
+                extracted = [(ln, imp, [imp]) for ln, imp in extract_go_imports(text)]
+            elif ext == ".py":
+                extracted = [(ln, imp, [imp]) for ln, imp in extract_python_imports(text)]
+            else:
+                extracted = [(ln, cands[0], cands) for ln, cands in extract_ts_js_imports(rel, text)]
+            occ: dict[str, int] = {}
+            for lineno, display_imp, cands in extracted:
+                raw_line = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
+                if allow_re.search(raw_line):
+                    continue
+                hit = next((fp for fp in imp_list if any(import_matches(c, fp) for c in cands)), None)
+                if hit is not None:
+                    cnt = occ.get(display_imp, 0) + 1
+                    occ[display_imp] = cnt
+                    findings.append({
+                        "key": f"arch|{rid}|{rel}|{display_imp}#{cnt}",
+                        "category": "arch",
+                        "rule": rid,
+                        "path": rel,
+                        "line": lineno,
+                        "reason": reason,
+                        "snippet": f"imports '{display_imp}' (forbidden by '{hit}')",
+                    })
+    return findings
+
+
+def scan_rules(rules: list[dict[str, object]], files: list[str], base_ref: str, include_diff: bool) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    global_ex = [glob_to_regex(p) for p in DEFAULT_EXCLUDES]
+    enabled = [r for r in rules if r.get("enabled", True)]
+    baselineable: list[dict[str, object]] = []
+    non_baselineable: list[dict[str, object]] = []
+
+    # 1. pattern rules
+    for rule in enabled:
+        if norm_rule_type(str(rule.get("type", "pattern"))) != "pattern":
+            continue
+        rid = str(rule["id"])
+        desc = str(rule.get("reason") or rule.get("message") or rule.get("description") or "")
+        inc = [glob_to_regex(str(p)) for p in (rule.get("include") or [])]
+        exc = [glob_to_regex(str(p)) for p in (rule.get("exclude") or [])]
+        regex = re.compile(str(rule["pattern"]))
+        allow_re = re.compile(r"keel:allow\s+(?:" + re.escape(rid) + r"|all)\b")
+        for rel in files:
+            if match_any(rel, global_ex) or match_any(rel, exc):
+                continue
+            if inc and not match_any(rel, inc):
+                continue
+            p = pathlib.Path(rel)
+            if is_binary(p):
+                continue
+            occ: dict[str, int] = {}
+            try:
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for lineno, line in enumerate(lines, 1):
+                if allow_re.search(line):
+                    continue
+                if regex.search(line):
+                    norm = line.strip()
+                    fp = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+                    cnt = occ.get(fp, 0) + 1
+                    occ[fp] = cnt
+                    baselineable.append({
+                        "key": f"rule|{rid}|{rel}|{fp}#{cnt}",
+                        "category": "rule",
+                        "rule": rid,
+                        "path": rel,
+                        "line": lineno,
+                        "reason": desc,
+                        "snippet": norm[:140],
+                    })
+
+    # 2. root-guard rules
+    top_entries = sorted({f.split("/", 1)[0] for f in files if f})
+    for rule in enabled:
+        if norm_rule_type(str(rule.get("type", ""))) != "root-guard":
+            continue
+        rid = str(rule["id"])
+        desc = str(rule.get("reason") or rule.get("message") or rule.get("description") or "Unexpected entry in repository root.")
+        allow_pats = [glob_to_regex(str(p).rstrip("/")) for p in (rule.get("allow") or [])]
+        for entry in top_entries:
+            if match_any(entry, allow_pats):
+                continue
+            baselineable.append({
+                "key": f"rule|{rid}|{entry}|root",
+                "category": "rule",
+                "rule": rid,
+                "path": entry,
+                "line": 0,
+                "reason": desc,
+                "snippet": f"root entry '{entry}' is not in root-guard allowlist",
+            })
+
+    if not include_diff:
+        return baselineable, non_baselineable
+
+    # 3. path-immutable rules
+    imm_rules = [r for r in enabled if norm_rule_type(str(r.get("type", ""))) == "path-immutable"]
+    diff_target = base_ref if base_ref else "HEAD"
+    has_diff_target = False
+    try:
+        subprocess.check_output(["git", "rev-parse", "--verify", diff_target], stderr=subprocess.DEVNULL)
+        has_diff_target = True
+    except subprocess.CalledProcessError:
+        pass
+
+    if imm_rules and has_diff_target:
+        out = subprocess.check_output(["git", "diff", "--name-status", "--diff-filter=MD", diff_target], text=True).splitlines()
+        changed_md = []
+        for row in out:
+            parts = row.split("\t", 1)
+            if len(parts) == 2:
+                changed_md.append((parts[0], parts[1].replace("\\", "/")))
+        for rule in imm_rules:
+            rid = str(rule["id"])
+            desc = str(rule.get("reason") or rule.get("message") or rule.get("description") or "")
+            inc = [glob_to_regex(str(p)) for p in (rule.get("include") or [])]
+            exc = [glob_to_regex(str(p)) for p in (rule.get("exclude") or [])]
+            for status, rel in changed_md:
+                if match_any(rel, global_ex) or match_any(rel, exc):
+                    continue
+                if inc and not match_any(rel, inc):
+                    continue
+                non_baselineable.append({
+                    "key": None,
+                    "category": "rule",
+                    "rule": rid,
+                    "path": rel,
+                    "line": 0,
+                    "reason": desc,
+                    "snippet": f"git status={status} against {diff_target}",
+                })
+
+    # 4. co-change rules
+    co_rules = [r for r in enabled if norm_rule_type(str(r.get("type", ""))) == "co-change"]
+    if co_rules:
+        changed_set: set[str] = set()
+        if has_diff_target:
+            out = subprocess.check_output(["git", "diff", "--name-only", diff_target], text=True).splitlines()
+            changed_set.update(p.replace("\\", "/") for p in out if p)
+        untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], text=True).splitlines()
+        changed_set.update(p.replace("\\", "/") for p in untracked if p)
+        changed_list = sorted(changed_set)
+        if changed_list:
+            for rule in co_rules:
+                rid = str(rule["id"])
+                desc = str(rule.get("reason") or rule.get("message") or rule.get("description") or "Required companion files were not updated.")
+                when_pats = [glob_to_regex(str(p)) for p in (rule.get("when") or [])]
+                req_raw = [str(p) for p in (rule.get("require") or [])]
+                req_pats = [glob_to_regex(p) for p in req_raw]
+                triggered = [f for f in changed_list if match_any(f, when_pats)]
+                if triggered and not any(match_any(f, req_pats) for f in changed_list):
+                    non_baselineable.append({
+                        "key": None,
+                        "category": "rule",
+                        "rule": rid,
+                        "path": triggered[0],
+                        "line": 0,
+                        "reason": desc,
+                        "snippet": f"changed {triggered[:3]} without matching any of {req_raw}",
+                    })
+
+    return baselineable, non_baselineable
+
+
+def load_baselines(path: pathlib.Path) -> set[str]:
+    if not path.is_file():
+        return set()
+    return {ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")}
+
+
+def write_baselines(path: pathlib.Path, entries: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = [
+        "# keel unified monotonic baseline (managed by `keel check --baseline` and `keel check --prune`).",
+        "# Format:",
+        "#   arch|<rule-id>|<path>|<import-target>#<occurrence>",
+        "#   rule|<rule-id>|<path>|<fingerprint>#<occurrence>",
+        "# Never add entries by hand — technical debt may only go down.",
+    ]
+    path.write_text("\n".join(header + sorted(set(entries))) + "\n", encoding="utf-8")
+
+
+def run_probes(eff: dict[str, object], state_path: str, dry_run: bool, heartbeat: bool) -> int:
+    probes_cfg = eff["probes"]
+    notify_cfg = eff["notify"]
+    provider = str(notify_cfg["provider"])
+    routes: dict[str, str] = dict(notify_cfg["routes"])
+    retries = int(notify_cfg["retries"])
+    retry_delay = float(notify_cfg["retry_delay_seconds"])
+    repeat_minutes = float(probes_cfg.get("repeat_alert_minutes", 60))
+    sign_secret = os.environ.get("FEISHU_SIGN_SECRET", "").strip()
+    fallback_url = os.environ.get("ALERT_WEBHOOK_FALLBACK", "").strip()
+
+    probes: list[tuple[str, dict[str, object]]] = []
+    for kind in ("endpoints", "vendors"):
+        for item in (probes_cfg.get(kind) or []):
+            probes.append((kind[:-1], item))
+
+    state: dict[str, dict[str, object]] = {}
+    if state_path and pathlib.Path(state_path).is_file():
+        try:
+            loaded = json.loads(pathlib.Path(state_path).read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state = loaded
+        except Exception:
+            state = {}
+
+    now = time.time()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    receipts: list[tuple[str, str, int, bool, str]] = []
+
+    def deliver(route: str, title: str, detail: str, color: str, meta: dict[str, object]) -> None:
+        env_var = routes.get(route, "")
+        if dry_run:
+            payload = build_notify_payload(provider, title, detail, color, sign_secret, meta)
+            print(f"  [dry-run alert] route={route} env={env_var or '(unmapped)'} provider={provider}")
+            print(json.dumps(payload, indent=2))
+            return
+        if not env_var:
+            print(f"  skip alert: route '{route}' has no environment variable mapping")
+            return
+        webhook_url = os.environ.get(env_var, "").strip()
+        if not webhook_url and not fallback_url:
+            print(f"  skip alert: route '{route}' ({env_var} not set)")
+            return
+        delivered, att, used_fb, det = send_reliable(
+            provider, webhook_url, fallback_url, sign_secret, title, detail, color, meta, retries, retry_delay, "keel-probes/1"
+        )
+        receipts.append((route, "delivered" if delivered else "failed", att, used_fb, det))
+        if delivered:
+            print(f"  sent alert: route={route} attempts={att} fallback={used_fb} ({det})")
+        else:
+            print(f"  warning: alert delivery failed for route={route}: {det}", file=sys.stderr)
+
+    failed_count = 0
+    passed_count = 0
+    new_state: dict[str, dict[str, object]] = dict(state)
+
+    for kind, item in probes:
+        name = str(item["name"])
+        url = str(item["url"])
+        method = str(item.get("method", "GET")).upper()
+        raw_expect = item.get("expect_status", [200])
+        expect_status = [int(raw_expect)] if isinstance(raw_expect, int) else [int(x) for x in raw_expect]
+        timeout_s = max(0.1, float(item.get("timeout_ms", 5000)) / 1000.0)
+        expect_body = str(item.get("expect_body", "") or "")
+        severity = str(item.get("severity", "P1"))
+        route = str(item.get("route", "p0_prod" if kind == "endpoint" else "ext_api"))
+        headers = {"User-Agent": "keel-probes/1"}
+        if isinstance(item.get("headers"), dict):
+            for hk, hv in item["headers"].items():
+                headers[str(hk)] = str(hv)
+
+        start = time.monotonic()
+        status_code = None
+        body = ""
+        err_msg = ""
+        try:
+            req = urllib.request.Request(url, method=method, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                status_code = resp.getcode()
+                body = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            status_code = exc.code
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception as exc:
+            err_msg = str(exc)
+
+        latency_ms = round((time.monotonic() - start) * 1000, 1)
+        reasons = []
+        if err_msg:
+            reasons.append(err_msg)
+        else:
+            if status_code not in expect_status:
+                reasons.append(f"status {status_code} not in {expect_status}")
+            if expect_body and expect_body not in body:
+                reasons.append(f"body missing {expect_body!r}")
+
+        ok_probe = len(reasons) == 0
+        if ok_probe:
+            passed_count += 1
+            print(f"  OK   [{kind}] {name} ({method} {url}) -> {status_code} in {latency_ms}ms")
+        else:
+            failed_count += 1
+            print(f"  FAIL [{kind}] {name} ({method} {url}) -> {'; '.join(reasons)} ({latency_ms}ms)")
+
+        prev = state.get(name) if isinstance(state.get(name), dict) else {}
+        prev_status = str(prev.get("status", "ok"))
+        last_notified = float(prev.get("last_notified", 0) or 0)
+        since = float(prev.get("since", now) or now)
+
+        event = None
+        if not ok_probe:
+            if prev_status != "fail":
+                event = "FIRING"
+                since = now
+            elif (now - last_notified) >= repeat_minutes * 60:
+                event = "ONGOING"
+            new_state[name] = {
+                "status": "fail", "since": since,
+                "last_notified": now if event else last_notified,
+                "last_error": "; ".join(reasons),
+            }
+        else:
+            if prev_status == "fail":
+                event = "RESOLVED"
+            new_state[name] = {
+                "status": "ok", "since": now if prev_status == "fail" else since,
+                "last_notified": now if event else last_notified,
+                "last_error": "",
+            }
+
+        if event:
+            color = "red" if event in ("FIRING", "ONGOING") else "green"
+            title = f"[{severity}][{event}] {name}"
+            detail = (
+                f"**Probe:** {name} ({kind})\n"
+                f"**URL:** {method} {url}\n"
+                f"**Result:** {'OK' if ok_probe else '; '.join(reasons)}\n"
+                f"**Latency:** {latency_ms}ms\n"
+                f"**Time (UTC):** {now_iso}"
+            )
+            deliver(route, title, detail, color, {
+                "event": f"probe.{event.lower()}", "severity": severity, "route": route,
+                "probe": name, "kind": kind, "url": url, "status": "ok" if ok_probe else "fail",
+                "http_status": status_code, "latency_ms": latency_ms, "error": "; ".join(reasons),
+                "timestamp": now_iso,
+            })
+
+    if not probes:
+        print("Probes config valid: 0 probes configured (add entries under probes.endpoints or probes.vendors in keel.yml).")
+
+    if heartbeat:
+        hb_env = routes.get("heartbeat", "")
+        p0_env = routes.get("p0_prod", "")
+        if not hb_env:
+            print("  skip heartbeat: no 'heartbeat' route defined in notify.routes")
+        elif p0_env and hb_env == p0_env:
+            print("  skip heartbeat: refusing to send OK heartbeat to p0_prod channel", file=sys.stderr)
+        else:
+            title = f"[HEARTBEAT] probes summary ({passed_count} ok, {failed_count} failed)"
+            detail = (
+                f"**Probes checked:** {len(probes)}\n"
+                f"**Passed:** {passed_count}\n"
+                f"**Failed:** {failed_count}\n"
+                f"**Time (UTC):** {now_iso}"
+            )
+            deliver("heartbeat", title, detail, "blue", {
+                "event": "probe.heartbeat", "severity": "INFO", "route": "heartbeat",
+                "total": len(probes), "passed": passed_count, "failed": failed_count, "timestamp": now_iso,
+            })
+
+    if state_path and not dry_run:
+        spath = pathlib.Path(state_path)
+        spath.parent.mkdir(parents=True, exist_ok=True)
+        spath.write_text(json.dumps(new_state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path and receipts:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write("\n### Probe Notification Receipts\n\n")
+            fh.write("| Route | Status | Attempts | Fallback | Detail |\n| --- | --- | --- | --- | --- |\n")
+            for rn, rs, ra, rf, rd in receipts:
+                fh.write(f"| `{rn}` | `{rs}` | {ra} | `{'yes' if rf else 'no'}` | {rd} |\n")
+
+    return 1 if failed_count > 0 else 0
+
+
+# ---- Dispatcher
+
+mode = sys.argv[1]
+rest = sys.argv[2:]
+
+if mode == "presets-to-data":
+    presets_csv, repo_slug, out_file = rest[0], rest[1], rest[2]
+    presets = [p.strip() for p in presets_csv.split(",") if p.strip()]
+    for pr in presets:
+        if pr not in VALID_PRESETS:
+            sys.exit(f"error: unknown preset {pr!r} (valid: {', '.join(VALID_PRESETS)})")
+    seed: dict[str, object] = {"version": 1, "presets": presets}
+    if repo_slug:
+        seed["github"] = {"repo": repo_slug}
+    eff = resolve_effective(seed)
+    pathlib.Path(out_file).write_text(yaml.safe_dump(eff["answers"], sort_keys=False), encoding="utf-8")
+    sys.exit(0)
+
+if mode == "sync-prepare":
+    cfg_path, out_file = rest[0], rest[1]
+    cfg = load_yaml_file(cfg_path)
+    errs = validate_keel_yml(cfg, cfg_path)
+    if errs:
+        for e in errs:
+            print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+    eff = resolve_effective(cfg)
+    pathlib.Path(out_file).write_text(yaml.safe_dump(eff["answers"], sort_keys=False), encoding="utf-8")
+    sys.exit(0)
+
+if mode == "sync-modules":
+    cfg_path, dry_str = rest[0], rest[1]
+    cfg = load_yaml_file(cfg_path)
+    eff = resolve_effective(cfg)
+    created = scaffold_modules(eff["architecture"]["modules"], dry_run=(dry_str == "true"))
+    for p in created:
+        prefix = "would create" if dry_str == "true" else "created"
+        print(f"  {prefix} {p}")
+    sys.exit(0)
+
+if mode == "status-info":
+    cfg_path, ans_path, base_path = rest[0], rest[1], rest[2]
+    ans = yaml.safe_load(pathlib.Path(ans_path).read_text(encoding="utf-8")) or {}
+    print(f"\033[1mkeel\033[0m  template {ans.get('_commit', '?')} from {ans.get('_src_path', '?')}")
+    print(f"  repository: {ans.get('github_repo', '?')}   default branch: {ans.get('default_branch', '?')}")
+    langs = ans.get("languages") or []
+    dirs = []
+    for key, lang in (("go_modules", "go"), ("node_projects", "node"), ("python_projects", "python")):
+        if lang in langs:
+            dirs.append(f"{lang} ({', '.join(e.get('dir', '.') for e in ans.get(key) or [])})")
+    print(f"  languages: {', '.join(dirs) or 'none'}")
+    ci_mode = ans.get("ci_mode", "standalone")
+    gate = "single 'verify' gate" if ans.get("ci_aggregate_gate", True) else "per-job checks"
+    print(f"  CI: {ci_mode}" + (f" (caller: {ans.get('ci_caller_job', 'keel')})" if ci_mode == "reusable" else "") + f" · {gate} · custom actions: {len(ans.get('custom_actions') or [])}")
+
+    bl_entries = load_baselines(pathlib.Path(base_path))
+    arch_debt = sum(1 for e in bl_entries if e.startswith("arch|"))
+    rule_debt = sum(1 for e in bl_entries if e.startswith("rule|"))
+
+    if pathlib.Path(cfg_path).is_file():
+        cfg = load_yaml_file(cfg_path)
+        errs = validate_keel_yml(cfg, cfg_path)
+        if errs:
+            print(f"  keel.yml: INVALID ({len(errs)} schema error(s) — run: keel check)")
+        else:
+            eff = resolve_effective(cfg)
+            print(f"  presets: {', '.join(eff['presets']) or 'none'}")
+            en_arch = sum(1 for r in eff["architecture"]["forbid"] if r.get("enabled", True))
+            en_rules = sum(1 for r in eff["rules"] if r.get("enabled", True))
+            print(f"  rules: {en_arch} architecture, {en_rules} constraints · baselines: {len(bl_entries)} ({arch_debt} arch, {rule_debt} rule)")
+            # Drift check
+            drifted = []
+            want = eff["answers"]
+            check_keys = [
+                "presets", "components", "backend", "languages", "custom_actions",
+                "require_linked_issue", "ci_mode", "ci_aggregate_gate", "ci_skip_draft",
+                "alert_provider", "notify_on_main_fail", "notify_on_main_fail_secret",
+            ]
+            if "github_repo" in want: check_keys.append("github_repo")
+            if "default_branch" in want: check_keys.append("default_branch")
+            if want["ci_mode"] == "reusable": check_keys.append("ci_caller_job")
+            if "go" in want["languages"]: check_keys.append("go_modules")
+            if "node" in want["languages"]: check_keys.append("node_projects")
+            if "python" in want["languages"]: check_keys.append("python_projects")
+            if "codeowners" in want["components"] and "codeowners" in want: check_keys.append("codeowners")
+            if "commit_scopes" in want: check_keys.append("commit_scopes")
+            if "release" in want["components"]:
+                check_keys.extend(["release_health_url", "release_expect_status", "release_expect_body", "release_smoke_cmd"])
+            for k in check_keys:
+                if want.get(k) != ans.get(k):
+                    drifted.append(k)
+            missing_mods = scaffold_modules(eff["architecture"]["modules"], dry_run=True)
+            if missing_mods:
+                drifted.append(f"missing_modules({len(missing_mods)})")
+            if drifted:
+                print(f"  sync: DRIFT ({', '.join(drifted)}) — run: keel sync")
+            else:
+                print("  sync: in sync with keel.yml")
+    else:
+        print(f"  baselines: {len(bl_entries)} ({arch_debt} arch, {rule_debt} rule)")
+        print("  sync: no root keel.yml found (legacy v2.x layout)")
+    sys.exit(0)
+
+if mode == "check":
+    cfg_path = "keel.yml"
+    bl_path = ".keel/baselines.txt"
+    base_ref = ""
+    do_baseline = False
+    do_prune = False
+    strict_prune = False
+    dry_run = False
+    heartbeat = False
+    state_path = ""
+    only_raw = ""
+    probes_flag = False
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--baseline": do_baseline = True; i += 1
+        elif tok == "--prune": do_prune = True; i += 1
+        elif tok == "--strict-prune": strict_prune = True; i += 1
+        elif tok == "--probes": probes_flag = True; i += 1
+        elif tok == "--dry-run": dry_run = True; i += 1
+        elif tok == "--heartbeat": heartbeat = True; i += 1
+        elif tok in ("--config", "--baseline-file", "--base", "--only", "--state"):
+            if i + 1 >= len(rest): sys.exit(f"error: {tok} requires a value")
+            val = rest[i + 1]
+            if tok == "--config": cfg_path = val
+            elif tok == "--baseline-file": bl_path = val
+            elif tok == "--base": base_ref = val
+            elif tok == "--only": only_raw = val
+            elif tok == "--state": state_path = val
+            i += 2
+        else:
+            sys.exit(f"error: unknown option for check: {tok}")
+
+    if do_baseline and do_prune:
+        sys.exit("error: --baseline and --prune cannot be combined")
+
+    if only_raw:
+        selected = {s.strip().lower() for s in only_raw.split(",") if s.strip()}
+    elif probes_flag:
+        selected = {"schema", "probes"}
+    else:
+        selected = {"schema", "arch", "rules"}
+
+    unknown_sel = selected - {"schema", "arch", "rules", "probes"}
+    if unknown_sel:
+        sys.exit(f"error: unknown --only targets: {', '.join(sorted(unknown_sel))} (valid: schema, arch, rules, probes)")
+
+    cfg = load_yaml_file(cfg_path)
+    if "schema" in selected or selected:
+        errs = validate_keel_yml(cfg, cfg_path)
+        if errs:
+            for e in errs:
+                print(f"error: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    eff = resolve_effective(cfg)
+
+    if selected == {"schema"}:
+        print(f"Schema valid: {cfg_path}")
+        sys.exit(0)
+
+    exit_code = 0
+    if "arch" in selected or "rules" in selected:
+        bpath = pathlib.Path(bl_path)
+        files = list_repo_files(tracked_only=do_baseline)
+        arch_findings = scan_arch(eff["architecture"], files) if "arch" in selected else []
+        rule_base, rule_nonbase = scan_rules(eff["rules"], files, base_ref, include_diff=(not do_baseline and not do_prune)) if "rules" in selected else ([], [])
+        current_base = arch_findings + rule_base
+        current_keys = {str(f["key"]) for f in current_base}
+        existing_bl = load_baselines(bpath)
+
+        # Preserve untouched categories when --only filters a subset
+        def in_scope(entry: str) -> bool:
+            if entry.startswith("arch|"): return "arch" in selected
+            if entry.startswith("rule|"): return "rules" in selected
+            return True
+
+        if do_baseline:
+            preserved = [e for e in existing_bl if not in_scope(e)]
+            write_baselines(bpath, preserved + sorted(current_keys))
+            print(f"Wrote {len(current_keys)} baseline entries to {bl_path} (arch={len(arch_findings)}, rules={len(rule_base)}).")
+            sys.exit(0)
+
+        if do_prune:
+            preserved = [e for e in existing_bl if not in_scope(e)]
+            scoped_bl = {e for e in existing_bl if in_scope(e)}
+            kept = sorted(scoped_bl & current_keys)
+            removed = len(scoped_bl) - len(kept)
+            write_baselines(bpath, preserved + kept)
+            print(f"Pruned {removed} fixed baseline entries from {bl_path} ({len(preserved) + len(kept)} remaining).")
+            sys.exit(0)
+
+        scoped_bl = {e for e in existing_bl if in_scope(e)}
+        new_violations = [f for f in current_base if str(f["key"]) not in scoped_bl] + rule_nonbase
+        stale = sorted(scoped_bl - current_keys)
+
+        if new_violations:
+            print(f"Found {len(new_violations)} violation(s):", file=sys.stderr)
+            for f in new_violations:
+                loc = f"{f['path']}:{f['line']}" if f["line"] else str(f["path"])
+                print(f"  {loc} [{f['category']}:{f['rule']}] {f['reason']}", file=sys.stderr)
+                print(f"    {f['snippet']}", file=sys.stderr)
+            exit_code = 1
+        else:
+            if stale:
+                print(f"Note: {len(stale)} baseline entry/entries in {bl_path} have been fixed — run `keel check --prune` to tighten.")
+                if strict_prune:
+                    print("Failing because --strict-prune is set.", file=sys.stderr)
+                    exit_code = 1
+            if exit_code == 0:
+                baselined_cnt = len(current_keys & scoped_bl)
+                en_arch = sum(1 for r in eff["architecture"]["forbid"] if r.get("enabled", True)) if "arch" in selected else 0
+                en_rules = sum(1 for r in eff["rules"] if r.get("enabled", True)) if "rules" in selected else 0
+                print(f"Check passed ({en_arch} arch rules, {en_rules} constraint rules, {baselined_cnt} baselined, 0 new violations).")
+
+    if "probes" in selected:
+        rc = run_probes(eff, state_path, dry_run, heartbeat)
+        if rc != 0:
+            exit_code = rc
+
+    sys.exit(exit_code)
+
+if mode == "notify-test":
+    route = "p0_prod"
+    provider = ""
+    primary_url = ""
+    fallback_url = ""
+    sign_secret = ""
+    retries = 3
+    retry_delay = 1.0
+    cfg_path = "keel.yml"
+    dry_run = False
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--dry-run": dry_run = True; i += 1
+        elif tok in ("--route", "--provider", "--url", "--fallback-url", "--sign-secret", "--retries", "--retry-delay", "--config"):
+            if i + 1 >= len(rest): sys.exit(f"error: {tok} requires a value")
+            val = rest[i + 1]
+            if tok == "--route": route = val
+            elif tok == "--provider": provider = val.strip().lower()
+            elif tok == "--url": primary_url = val.strip()
+            elif tok == "--fallback-url": fallback_url = val.strip()
+            elif tok == "--sign-secret": sign_secret = val.strip()
+            elif tok == "--retries": retries = max(1, int(val))
+            elif tok == "--retry-delay": retry_delay = max(0.0, float(val))
+            elif tok == "--config": cfg_path = val
+            i += 2
+        else:
+            sys.exit(f"error: unknown option for notify-test: {tok}")
+
+    routes = dict(DEFAULT_ROUTES)
+    cfg_provider = ""
+    if pathlib.Path(cfg_path).is_file():
+        cfg = load_yaml_file(cfg_path)
+        errs = validate_keel_yml(cfg, cfg_path)
+        if errs:
+            for e in errs:
+                print(f"error: {e}", file=sys.stderr)
+            sys.exit(1)
+        eff = resolve_effective(cfg)
+        routes.update(eff["notify"]["routes"])
+        cfg_provider = str(eff["notify"]["provider"])
+    elif pathlib.Path(".keel/answers.yml").is_file():
+        ans = yaml.safe_load(pathlib.Path(".keel/answers.yml").read_text(encoding="utf-8")) or {}
+        if isinstance(ans, dict) and ans.get("alert_provider"):
+            cfg_provider = str(ans["alert_provider"]).lower()
+
+    provider = provider or cfg_provider or "feishu"
+    if provider not in ("feishu", "slack", "webhook"):
+        sys.exit(f"error: provider must be feishu, slack, or webhook (got {provider!r})")
+
+    env_var = routes.get(route, "")
+    if not primary_url:
+        primary_url = (os.environ.get(env_var, "") if env_var else "").strip() or os.environ.get("ALERT_WEBHOOK_URL", "").strip()
+    if not fallback_url:
+        fallback_url = os.environ.get("ALERT_WEBHOOK_FALLBACK", "").strip()
+    if not sign_secret:
+        sign_secret = os.environ.get("FEISHU_SIGN_SECRET", "").strip()
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    title = f"[TEST][{route}] keel notification self-test"
+    detail = f"Verified reliable notification delivery for route `{route}` at {now_iso}."
+    meta = {"event": "notify.test", "severity": "INFO", "route": route, "timestamp": now_iso}
+
+    if dry_run:
+        payload = build_notify_payload(provider, title, detail, "blue", sign_secret, meta)
+        print(f"[dry-run] provider={provider} route={route} env={env_var or 'ALERT_WEBHOOK_URL'} signed={bool(sign_secret and provider == 'feishu')} fallback={bool(fallback_url)}")
+        print(json.dumps(payload, indent=2))
+        sys.exit(0)
+
+    if not primary_url and not fallback_url:
+        sys.exit(f"error: no webhook URL configured for route '{route}' (set {env_var or 'ALERT_WEBHOOK_URL'} or pass --url)")
+
+    delivered, attempts, used_fb, det = send_reliable(
+        provider, primary_url, fallback_url, sign_secret, title, detail, "blue", meta, retries, retry_delay
+    )
+    if delivered:
+        print(f"Notification delivered (provider={provider}, route={route}, attempts={attempts}, fallback={used_fb}): {det}")
+        sys.exit(0)
+    sys.exit(f"error: notification delivery failed (provider={provider}, route={route}, attempts={attempts}): {det}")
+
+sys.exit(f"error: unknown internal engine mode: {mode}")
+PY
+}
+
+# ------------------------------------------------------------------ core commands
 
 cmd_init() {
-  local ref="" args=() defaults=()
+  local ref="" preset="" args=() defaults=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --version) ref=$2; shift ;;
+      --version) [ $# -ge 2 ] || die "--version requires a ref"; ref=$2; shift ;;
+      --preset) [ $# -ge 2 ] || die "--preset requires comma-separated preset names"; preset=$2; shift ;;
       --defaults) defaults=(--defaults) ;;
       --) shift; args+=("$@"); break ;;
       *) die "unknown option for init: $1" ;;
@@ -178,49 +1729,190 @@ cmd_init() {
     shift
   done
   in_repo
-  [ -f "$ANSWERS" ] && die "keel is already installed (use: keel status, keel config, keel update)"
+  [ -f "$ANSWERS" ] && die "keel is already installed (use: keel status, keel sync, keel update)"
   if [ -f .copier-answers.yml ] && grep -q 'dev-standards' .copier-answers.yml; then
     die "this repository uses dev-standards (keel 1.x); see https://github.com/brizenchi/keel/blob/main/docs/migration.md"
   fi
   need_clean
 
-  local data=() remote repo
+  local remote repo
   remote=$(git remote get-url origin 2>/dev/null || true)
   repo=$(printf '%s' "$remote" | sed -nE 's#^(git@github\.com:|https://github\.com/|ssh://git@github\.com/)([^/]+/[^/]+)$#\2#p' | sed 's/\.git$//')
-  if [ -n "$repo" ]; then
-    data+=(--data "github_repo=$repo")
-    note "GitHub repository (from origin): $repo"
-  fi
-  local found=()
-  [ -f go.mod ] && found+=("go")
-  [ -f package.json ] && found+=("node")
-  if [ -f pyproject.toml ] || [ -f requirements.txt ]; then found+=("python"); fi
+  [ -n "$repo" ] && note "GitHub repository (from origin): $repo"
+
+  local found=() auto_presets=""
+  [ -f go.mod ] && found+=("go") && auto_presets+="${auto_presets:+,}go-backend"
+  [ -f package.json ] && found+=("node") && auto_presets+="${auto_presets:+,}node-web"
+  if [ -f pyproject.toml ] || [ -f requirements.txt ]; then found+=("python") && auto_presets+="${auto_presets:+,}python-service"; fi
   [ ${#found[@]} -gt 0 ] && note "detected in the repository root: ${found[*]}"
+
+  local data_args=() tmp_data=""
+  if [ -n "$preset" ]; then
+    defaults=(--defaults)
+    tmp_data=$(mktemp)
+    keel_engine presets-to-data "$preset" "$repo" "$tmp_data"
+    data_args+=(--data-file "$tmp_data")
+  else
+    if [ -n "$repo" ]; then
+      data_args+=(--data "github_repo=$repo")
+    fi
+    if [ -n "$auto_presets" ] && [ ${#defaults[@]} -gt 0 ] && [ ${#args[@]} -eq 0 ]; then
+      tmp_data=$(mktemp)
+      keel_engine presets-to-data "$auto_presets" "$repo" "$tmp_data"
+      data_args=(--data-file "$tmp_data")
+    fi
+  fi
 
   local vcs=()
   [ -n "$ref" ] && vcs=(--vcs-ref "$ref")
-  copier copy ${vcs[@]+"${vcs[@]}"} ${defaults[@]+"${defaults[@]}"} ${data[@]+"${data[@]}"} ${args[@]+"${args[@]}"} "$KEEL_SOURCE" .
+  local rc=0
+  copier copy ${vcs[@]+"${vcs[@]}"} ${defaults[@]+"${defaults[@]}"} ${data_args[@]+"${data_args[@]}"} ${args[@]+"${args[@]}"} "$KEEL_SOURCE" . || rc=$?
+  [ -n "$tmp_data" ] && rm -f "$tmp_data"
+  [ "$rc" -eq 0 ] || exit "$rc"
+  after_change
+}
+
+cmd_sync() {
+  local run_github=false dry_run=false gh_args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --github) run_github=true ;;
+      --dry-run) dry_run=true; gh_args+=(--dry-run) ;;
+      --solo|--no-admin-bypass) gh_args+=("$1") ;;
+      --approvals|--repo) [ $# -ge 2 ] || die "$1 requires a value"; gh_args+=("$1" "$2"); shift ;;
+      *) die "unknown option for sync: $1" ;;
+    esac
+    shift
+  done
+  in_repo; need_installed
+  [ -f "$CONFIG" ] || die "$CONFIG not found (run: keel init)"
+
+  # Step 1: Validate keel.yml and compute Copier data file before touching anything.
+  local tmp_dir tmp_data
+  tmp_dir=$(mktemp -d)
+  tmp_data="$tmp_dir/data.yml"
+  if ! keel_engine sync-prepare "$CONFIG" "$tmp_data"; then
+    rm -rf "$tmp_dir"
+    exit 1
+  fi
+
+  # Allow keel.yml and .keel/baselines.txt to be dirty (user just edited them),
+  # but refuse if other files have uncommitted edits so the sync diff stays clean.
+  local other_dirty="" line file
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    file=${line#???}
+    case "$file" in
+      "$CONFIG"|"$BASELINES") ;;
+      *) other_dirty+="$line"$'\n' ;;
+    esac
+  done < <(git status --porcelain)
+  if [ -n "$other_dirty" ]; then
+    rm -rf "$tmp_dir"
+    die "uncommitted changes present outside $CONFIG / $BASELINES. Commit or stash them first:
+$other_dirty"
+  fi
+
+  # Preserve edited keel.yml / baselines.txt across Copier's clean-tree check.
+  local saved_config=false config_tracked=false saved_base=false base_tracked=false
+  restore_sync_files() {
+    if [ "$saved_config" = true ] && [ -f "$tmp_dir/keel.yml" ]; then
+      cp "$tmp_dir/keel.yml" "$CONFIG"
+    fi
+    if [ "$saved_base" = true ] && [ -f "$tmp_dir/baselines.txt" ]; then
+      mkdir -p "$(dirname "$BASELINES")"
+      cp "$tmp_dir/baselines.txt" "$BASELINES"
+    fi
+    rm -rf "$tmp_dir"
+  }
+  trap restore_sync_files EXIT
+
+  if [ -n "$(git status --porcelain -- "$CONFIG")" ]; then
+    cp "$CONFIG" "$tmp_dir/keel.yml"
+    saved_config=true
+    if git ls-files --error-unmatch "$CONFIG" >/dev/null 2>&1; then
+      config_tracked=true
+      git checkout -- "$CONFIG"
+    else
+      rm -f "$CONFIG"
+    fi
+  fi
+  if [ -e "$BASELINES" ] && [ -n "$(git status --porcelain -- "$BASELINES")" ]; then
+    cp "$BASELINES" "$tmp_dir/baselines.txt"
+    saved_base=true
+    if git ls-files --error-unmatch "$BASELINES" >/dev/null 2>&1; then
+      base_tracked=true
+      git checkout -- "$BASELINES"
+    else
+      rm -f "$BASELINES"
+    fi
+  fi
+
+  if [ "$dry_run" = true ] && [ "$run_github" = false ]; then
+    copier update --pretend --defaults --answers-file "$ANSWERS" --vcs-ref=:current: --data-file "$tmp_data"
+    # Restore before inspecting modules
+    restore_sync_files
+    trap - EXIT
+    keel_engine sync-modules "$CONFIG" true
+    return 0
+  fi
+
+  if [ "$dry_run" = false ]; then
+    update_current --data-file "$tmp_data"
+  fi
+
+  # Restore user's keel.yml / baselines.txt immediately
+  restore_sync_files
+  trap - EXIT
+  # Quiet shellcheck on tracking vars used for readability
+  : "$config_tracked" "$base_tracked"
+
+  if [ "$dry_run" = false ]; then
+    keel_engine sync-modules "$CONFIG" false
+    after_change
+  fi
+
+  if [ "$run_github" = true ]; then
+    echo
+    cmd_github ${gh_args[@]+"${gh_args[@]}"}
+  fi
+}
+
+cmd_check() {
+  in_repo
+  keel_engine check "$@"
+}
+
+cmd_notify_test() {
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    cd "$(git rev-parse --show-toplevel)"
+  fi
+  keel_engine notify-test "$@"
+}
+
+cmd_update() {
+  local ref=${1:-}
+  in_repo; need_installed; need_clean
+  local before after vcs=()
+  before=$(answer _commit)
+  [ -n "$ref" ] && vcs=(--vcs-ref "$ref")
+  copier update --quiet --defaults --answers-file "$ANSWERS" ${vcs[@]+"${vcs[@]}"}
+  after=$(answer _commit)
+  if [ "$before" = "$after" ]; then note "already at $after"
+  else echo "${B}keel $before → $after${N}  changelog: https://github.com/brizenchi/keel/blob/main/CHANGELOG.md"; fi
+  local f conflicts=""
+  while IFS= read -r f; do
+    [ -f "$f" ] && grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$f" && conflicts+="    $f"$'\n'
+  done < <(git ls-files --modified --others --exclude-standard)
+  if [ -n "$conflicts" ]; then warn "resolve conflict markers in:"; printf '%s' "$conflicts"; fi
   after_change
 }
 
 cmd_status() {
   in_repo; need_installed
-  py "$(answers_json)" <<'PY'
-import json, sys
-a = json.loads(sys.argv[1])
-print(f"\033[1mkeel\033[0m  template {a.get('_commit', '?')} from {a.get('_src_path', '?')}")
-print(f"  repository: {a.get('github_repo', '?')}   default branch: {a.get('default_branch', '?')}")
-langs = a.get("languages") or []
-dirs = []
-for key, lang in (("go_modules", "go"), ("node_projects", "node"), ("python_projects", "python")):
-    if lang in langs:
-        dirs.append(f"{lang} ({', '.join(e.get('dir', '.') for e in a.get(key) or [])})")
-print(f"  languages: {', '.join(dirs) or 'none'}")
-mode = a.get("ci_mode", "standalone")
-print(f"  CI mode: {mode}" + (f" (caller job: {a.get('ci_caller_job', 'keel')})" if mode == "reusable" else ""))
-PY
-  echo
-  echo "${B}Components${N}"
+  keel_engine status-info "$CONFIG" "$ANSWERS" "$BASELINES"
+
+  echo; echo "${B}Components${N}"
   local enabled c
   enabled=$(answer components)
   for c in "${COMPONENTS[@]}"; do
@@ -249,9 +1941,11 @@ PY
   elif grep -q active <<<"$(gh api "repos/$repo/rulesets" --jq ".[] | select(.name == \"$RULESET_NAME\") | .enforcement" 2>/dev/null || true)"; then
     ok "ruleset '$RULESET_NAME' active on $repo"
   else
-    warn "ruleset '$RULESET_NAME' not found on $repo — run: keel github --dry-run"
+    warn "ruleset '$RULESET_NAME' not found on $repo — run: keel sync --github --dry-run"
   fi
 }
+
+# ------------------------------------------------------------------ compatibility commands
 
 cmd_doctor() {
   local missing=0
@@ -263,7 +1957,7 @@ cmd_doctor() {
   echo "${B}Optional${N}"
   if has lefthook; then ok "lefthook (keel hooks)"; else warn "lefthook — local git hooks (brew install lefthook)"; fi
   if has gitleaks; then ok "gitleaks (local secret scan)"; else warn "gitleaks — local secret scan (brew install gitleaks)"; fi
-  if ! has gh; then warn "gh — needed by keel github (https://cli.github.com)"
+  if ! has gh; then warn "gh — needed by keel sync --github (https://cli.github.com)"
   elif gh auth status >/dev/null 2>&1; then ok "gh (authenticated)"
   else warn "gh installed but not authenticated (gh auth login)"; fi
   return "$missing"
@@ -307,6 +2001,7 @@ PY
     data+=(--data "components=$list")
   fi
   update_current "${data[@]}"
+  [ -f "$CONFIG" ] && note "tip: keep $CONFIG as your source of truth and run 'keel sync'"
   after_change
 }
 
@@ -320,6 +2015,7 @@ cmd_set() {
     data+=(--data "$kv")
   done
   update_current "${data[@]}"
+  [ -f "$CONFIG" ] && note "tip: keep $CONFIG as your source of truth and run 'keel sync'"
   after_change
 }
 
@@ -343,14 +2039,10 @@ elif key == "custom_actions":
         if "=" not in kv:
             sys.exit(f"expected key=value, got {kv!r}")
         k, v = kv.split("=", 1)
-        if k == "required":
-            entry[k] = v.lower() == "true"
-        elif k == "timeout":
-            entry[k] = int(v)
-        elif k == "paths":
-            entry[k] = json.loads(v) if v.startswith("[") else [p.strip() for p in v.split(",") if p.strip()]
-        else:
-            entry[k] = v
+        if k == "required": entry[k] = v.lower() == "true"
+        elif k == "timeout": entry[k] = int(v)
+        elif k == "paths": entry[k] = json.loads(v) if v.startswith("[") else [p.strip() for p in v.split(",") if p.strip()]
+        else: entry[k] = v
     if "name" not in entry:
         sys.exit("a custom_actions entry needs name=<slug>")
     if not entry.get("run") and not entry.get("uses"):
@@ -379,7 +2071,7 @@ PY
 
 cmd_remove() {
   local key=${1:-} value=${2:-}
-  { is_list_key "$key" && [ -n "$value" ]; } || die "usage: keel remove <${LIST_KEYS[*]}> <dir|value>"
+  { is_list_key "$key" && [ -n "$value" ]; } || die "usage: keel remove <${LIST_KEYS[*]}> <dir|name|value>"
   in_repo; need_installed; need_clean
   local items
   items=$(py "$(answers_json)" "$key" "$value" <<'PY'
@@ -397,27 +2089,9 @@ PY
   after_change
 }
 
-cmd_update() {
-  local ref=${1:-}
-  in_repo; need_installed; need_clean
-  local before after vcs=()
-  before=$(answer _commit)
-  [ -n "$ref" ] && vcs=(--vcs-ref "$ref")
-  copier update --quiet --defaults --answers-file "$ANSWERS" ${vcs[@]+"${vcs[@]}"}
-  after=$(answer _commit)
-  if [ "$before" = "$after" ]; then note "already at $after"
-  else echo "${B}keel $before → $after${N}  changelog: https://github.com/brizenchi/keel/blob/main/CHANGELOG.md"; fi
-  local f conflicts=""
-  while IFS= read -r f; do
-    [ -f "$f" ] && grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$f" && conflicts+="    $f"$'\n'
-  done < <(git ls-files --modified --others --exclude-standard)
-  if [ -n "$conflicts" ]; then warn "resolve conflict markers in:"; printf '%s' "$conflicts"; fi
-  after_change
-}
-
 cmd_hooks() {
   in_repo
-  [ -f lefthook.yml ] || die "lefthook.yml not found (enable it with: keel enable hooks)"
+  [ -f lefthook.yml ] || die "lefthook.yml not found (enable 'hooks' in keel.yml and run: keel sync)"
   has lefthook || die "lefthook is not installed: brew install lefthook (or https://lefthook.dev)"
   lefthook install
   has gitleaks || warn "gitleaks is not installed: the local secret scan will be skipped (brew install gitleaks)"
@@ -484,7 +2158,6 @@ cmd_github() {
         \"required_status_checks\": [${checks_json}] } }"
   fi
   local bypass='[]'
-  # Repository admins may bypass (e.g. a solo maintainer's hotfix). Role id 5 = admin.
   if $admin_bypass; then bypass='[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]'; fi
 
   local ruleset settings
@@ -553,1651 +2226,6 @@ JSON
   echo; echo "Review: https://github.com/$repo/settings/rules"
 }
 
-cmd_module() {
-  local sub=${1:-}
-  [ $# -gt 0 ] && shift
-  case "$sub" in
-    add) cmd_module_add "$@" ;;
-    list) cmd_module_list "$@" ;;
-    *) die "usage: keel module <add <dir> [--owner <@handle>] [--summary '<text>'] | list>" ;;
-  esac
-}
-
-cmd_module_add() {
-  local dir="" owner="" summary=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --owner) [ $# -ge 2 ] || die "--owner requires a value"; owner=$2; shift ;;
-      --summary) [ $# -ge 2 ] || die "--summary requires a value"; summary=$2; shift ;;
-      -*) die "unknown option for module add: $1" ;;
-      *) [ -z "$dir" ] || die "unexpected extra argument: $1"; dir=$1 ;;
-    esac
-    shift
-  done
-  [ -n "$dir" ] || die "usage: keel module add <dir> [--owner <@handle>] [--summary '<text>']"
-  in_repo
-  dir=${dir#./}
-  while [ "${dir%/}" != "$dir" ]; do dir=${dir%/}; done
-  case "$dir" in
-    ""|"."|"/"*|*".."*) die "invalid module directory '$dir' (must be a relative subdirectory inside the repository)" ;;
-  esac
-  local target="$dir/AGENTS.md"
-  if [ -e "$target" ]; then
-    warn "$target already exists — skipped (not overwritten)"
-    return 0
-  fi
-  mkdir -p "$dir"
-  local owner_line=${owner:-TBD}
-  local summary_line=${summary:-"One-line description of what this module owns."}
-  cat > "$target" <<EOF
-# ${dir} — Module Guide
-
-- **Owner**: ${owner_line}
-- **Summary**: ${summary_line}
-
-## Boundaries & Ownership
-
-- **Owns**: <!-- responsibilities, public entry points, owned data/state -->
-- **Does not own**: <!-- explicit out-of-scope concerns owned by other modules -->
-- **Allowed dependencies**: <!-- internal modules or external services this module may call -->
-
-## Invariants (Must Never Break)
-
-- <!-- Critical rules: state transitions, idempotency, ownership/auth checks, schema contracts -->
-
-## Traps That Already Cost Us
-
-- <!-- Real bugs, subtle edge cases, or surprising behaviour discovered in this module -->
-EOF
-  ok "created $target"
-  if [ -f docs/ARCHITECTURE_MAP.md ]; then
-    note "remember to register $dir in docs/ARCHITECTURE_MAP.md"
-  fi
-}
-
-cmd_module_list() {
-  [ $# -eq 0 ] || die "usage: keel module list"
-  in_repo
-  python3 - <<'PY'
-import pathlib, re
-
-skip = {".git", "node_modules", "vendor", ".venv", "dist", "build"}
-root = pathlib.Path(".")
-found = []
-for p in sorted(root.rglob("AGENTS.md")):
-    if p == pathlib.Path("AGENTS.md"):
-        continue
-    if any(part in skip for part in p.parts):
-        continue
-    text = p.read_text(encoding="utf-8", errors="replace")
-    m_owner = re.search(r"^\s*-\s*\*\*Owner\*\*:\s*(.+)$", text, re.M)
-    m_sum = re.search(r"^\s*-\s*\*\*Summary\*\*:\s*(.+)$", text, re.M)
-    owner = m_owner.group(1).strip() if m_owner else "-"
-    summary = m_sum.group(1).strip() if m_sum else ""
-    found.append((str(p.parent), owner, summary))
-
-if not found:
-    print("No module AGENTS.md files found. Create one with: keel module add <dir>")
-else:
-    for mod, owner, summary in found:
-        suffix = f" — {summary}" if summary else ""
-        print(f"  {mod}/AGENTS.md  (owner: {owner}){suffix}")
-PY
-}
-
-cmd_ratchet() {
-  local sub=${1:-}
-  [ $# -gt 0 ] && shift
-  case "$sub" in
-    init|check|prune) ;;
-    *) die "usage: keel ratchet <init | check [--strict-prune] [--base REF] | prune> [--config FILE] [--baseline FILE]" ;;
-  esac
-  local config=".keel/ratchets.yml" baseline=".keel/ratchet-baseline.txt" base_ref="" strict_prune="false"
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --config) [ $# -ge 2 ] || die "--config requires a path"; config=$2; shift ;;
-      --baseline) [ $# -ge 2 ] || die "--baseline requires a path"; baseline=$2; shift ;;
-      --base) [ $# -ge 2 ] || die "--base requires a git ref"; base_ref=$2; shift ;;
-      --strict-prune) strict_prune="true" ;;
-      *) die "unknown option for ratchet $sub: $1" ;;
-    esac
-    shift
-  done
-  in_repo
-  [ -f "$config" ] || die "ratchet config not found: $config (enable with: keel enable ratchets)"
-  py "$sub" "$config" "$baseline" "$base_ref" "$strict_prune" <<'PY'
-from __future__ import annotations
-import hashlib
-import pathlib
-import re
-import subprocess
-import sys
-import yaml
-
-sub, config_path, baseline_path, base_ref, strict_prune_str = sys.argv[1:6]
-strict_prune = strict_prune_str == "true"
-
-cfg = yaml.safe_load(pathlib.Path(config_path).read_text(encoding="utf-8")) or {}
-if not isinstance(cfg, dict) or not isinstance(cfg.get("rules"), list):
-    sys.exit(f"error: invalid ratchet config in {config_path}")
-
-global_excludes = list(cfg.get("exclude") or [])
-rules = [r for r in cfg.get("rules", []) if isinstance(r, dict) and r.get("enabled", True)]
-
-def glob_to_regex(pat: str) -> re.Pattern[str]:
-    pat = pat.replace("\\", "/")
-    while pat.startswith("./"):
-        pat = pat[2:]
-    pat = pat.lstrip("/")
-    out = ["^"]
-    i, n = 0, len(pat)
-    while i < n:
-        if pat[i:i+3] == "**/":
-            out.append("(?:.*/)?")
-            i += 3
-        elif pat[i:i+2] == "**":
-            out.append(".*")
-            i += 2
-        elif pat[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif pat[i] == "?":
-            out.append("[^/]")
-            i += 1
-        else:
-            out.append(re.escape(pat[i]))
-            i += 1
-    out.append("$")
-    return re.compile("".join(out))
-
-compiled_global_ex = [glob_to_regex(p) for p in global_excludes]
-
-def match_any(rel: str, pats: list[re.Pattern[str]]) -> bool:
-    return any(p.match(rel) for p in pats)
-
-def list_repo_files(tracked_only: bool) -> list[str]:
-    cmd = ["git", "ls-files"] if tracked_only else ["git", "ls-files", "-co", "--exclude-standard"]
-    out = subprocess.check_output(cmd, text=True).splitlines()
-    return sorted({p.replace("\\", "/") for p in out if p and pathlib.Path(p).is_file()})
-
-def is_binary(path: pathlib.Path) -> bool:
-    try:
-        chunk = path.read_bytes()[:4096]
-    except OSError:
-        return True
-    return b"\x00" in chunk
-
-def load_baseline(path: pathlib.Path) -> set[str]:
-    if not path.is_file():
-        return set()
-    entries = set()
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        entries.add(line)
-    return entries
-
-def write_baseline(path: pathlib.Path, entries: list[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    header = [
-        "# keel ratchet baseline (managed by `keel ratchet init` and `keel ratchet prune`).",
-        "# Format: <rule-id>|<path>|<fingerprint>#<occurrence>",
-        "# Never add entries by hand — technical debt may only go down.",
-    ]
-    body = "\n".join(header + sorted(set(entries))) + "\n"
-    path.write_text(body, encoding="utf-8")
-
-def rule_kind(rule: dict[str, object]) -> str:
-    raw = str(rule.get("kind") or rule.get("type") or "pattern").strip().lower()
-    if raw in ("regex", "pattern"):
-        return "pattern"
-    if raw in ("git-diff-immutable", "path-immutable"):
-        return "path-immutable"
-    return raw
-
-def scan_pattern_rules(files: list[str]) -> list[dict[str, object]]:
-    findings: list[dict[str, object]] = []
-    for rule in rules:
-        if rule_kind(rule) != "pattern":
-            continue
-        rid = str(rule["id"])
-        desc = str(rule.get("description") or rule.get("message") or "")
-        inc = [glob_to_regex(p) for p in (rule.get("include") or [])]
-        exc = [glob_to_regex(p) for p in (rule.get("exclude") or [])]
-        regex = re.compile(str(rule["pattern"]))
-        allow_re = re.compile(r"keel:allow\s+(?:" + re.escape(rid) + r"|all)\b")
-        for rel in files:
-            if match_any(rel, compiled_global_ex) or match_any(rel, exc):
-                continue
-            if inc and not match_any(rel, inc):
-                continue
-            p = pathlib.Path(rel)
-            if is_binary(p):
-                continue
-            occ_counts: dict[str, int] = {}
-            try:
-                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
-                continue
-            for lineno, line in enumerate(lines, 1):
-                if allow_re.search(line):
-                    continue
-                if regex.search(line):
-                    norm = line.strip()
-                    fp = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
-                    occ = occ_counts.get(fp, 0) + 1
-                    occ_counts[fp] = occ
-                    key = f"{rid}|{rel}|{fp}#{occ}"
-                    findings.append({
-                        "key": key,
-                        "rule": rid,
-                        "path": rel,
-                        "line": lineno,
-                        "description": desc,
-                        "snippet": norm[:140],
-                    })
-    return findings
-
-def scan_root_guard_rules(files: list[str]) -> list[dict[str, object]]:
-    guard_rules = [r for r in rules if rule_kind(r) == "root-guard"]
-    if not guard_rules:
-        return []
-    top_entries = sorted({f.split("/", 1)[0] for f in files if f})
-    findings: list[dict[str, object]] = []
-    for rule in guard_rules:
-        rid = str(rule["id"])
-        desc = str(rule.get("message") or rule.get("description") or "Unexpected entry in repository root.")
-        allow_pats = [glob_to_regex(str(p).rstrip("/")) for p in (rule.get("allow") or [])]
-        for entry in top_entries:
-            if match_any(entry, allow_pats):
-                continue
-            findings.append({
-                "key": f"{rid}|{entry}|root",
-                "rule": rid,
-                "path": entry,
-                "line": 0,
-                "description": desc,
-                "snippet": f"root entry '{entry}' is not in root-guard allowlist",
-            })
-    return findings
-
-def scan_immutable_rules() -> list[dict[str, object]]:
-    immutable_rules = [r for r in rules if rule_kind(r) == "path-immutable"]
-    if not immutable_rules:
-        return []
-    diff_target = base_ref if base_ref else "HEAD"
-    try:
-        subprocess.check_output(["git", "rev-parse", "--verify", diff_target], stderr=subprocess.DEVNULL)
-    except subprocess.CalledProcessError:
-        return []
-    out = subprocess.check_output(
-        ["git", "diff", "--name-status", "--diff-filter=MD", diff_target],
-        text=True,
-    ).splitlines()
-    changed = []
-    for row in out:
-        parts = row.split("\t", 1)
-        if len(parts) == 2:
-            changed.append((parts[0], parts[1].replace("\\", "/")))
-    findings = []
-    for rule in immutable_rules:
-        rid = str(rule["id"])
-        desc = str(rule.get("description") or rule.get("message") or "")
-        inc = [glob_to_regex(p) for p in (rule.get("include") or [])]
-        exc = [glob_to_regex(p) for p in (rule.get("exclude") or [])]
-        for status, rel in changed:
-            if match_any(rel, compiled_global_ex) or match_any(rel, exc):
-                continue
-            if inc and not match_any(rel, inc):
-                continue
-            findings.append({
-                "key": None,
-                "rule": rid,
-                "path": rel,
-                "line": 0,
-                "description": desc,
-                "snippet": f"git status={status} against {diff_target}",
-            })
-    return findings
-
-def scan_co_change_rules() -> list[dict[str, object]]:
-    co_rules = [r for r in rules if rule_kind(r) == "co-change"]
-    if not co_rules:
-        return []
-    diff_target = base_ref if base_ref else "HEAD"
-    changed_set: set[str] = set()
-    try:
-        subprocess.check_output(["git", "rev-parse", "--verify", diff_target], stderr=subprocess.DEVNULL)
-        out = subprocess.check_output(["git", "diff", "--name-only", diff_target], text=True).splitlines()
-        changed_set.update(p.replace("\\", "/") for p in out if p)
-    except subprocess.CalledProcessError:
-        pass
-    untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], text=True).splitlines()
-    changed_set.update(p.replace("\\", "/") for p in untracked if p)
-    if not changed_set:
-        return []
-    changed_list = sorted(changed_set)
-    findings = []
-    for rule in co_rules:
-        rid = str(rule["id"])
-        desc = str(rule.get("message") or rule.get("description") or "Required companion files were not updated.")
-        when_pats = [glob_to_regex(str(p)) for p in (rule.get("when") or [])]
-        req_raw = [str(p) for p in (rule.get("require") or [])]
-        req_pats = [glob_to_regex(p) for p in req_raw]
-        triggered = [f for f in changed_list if match_any(f, when_pats)]
-        if triggered and not any(match_any(f, req_pats) for f in changed_list):
-            findings.append({
-                "key": None,
-                "rule": rid,
-                "path": triggered[0],
-                "line": 0,
-                "description": desc,
-                "snippet": f"changed {triggered[:3]} without matching any of {req_raw}",
-            })
-    return findings
-
-bpath = pathlib.Path(baseline_path)
-
-if sub == "init":
-    files = list_repo_files(tracked_only=True)
-    findings = scan_pattern_rules(files) + scan_root_guard_rules(files)
-    write_baseline(bpath, [str(f["key"]) for f in findings])
-    by_rule: dict[str, int] = {}
-    for f in findings:
-        r = str(f["rule"])
-        by_rule[r] = by_rule.get(r, 0) + 1
-    print(f"Wrote {len(findings)} baseline entries to {baseline_path}.")
-    for rid, count in sorted(by_rule.items()):
-        print(f"  {rid}: {count}")
-    sys.exit(0)
-
-files = list_repo_files(tracked_only=False)
-findings = scan_pattern_rules(files) + scan_root_guard_rules(files)
-current_keys = {str(f["key"]) for f in findings}
-baseline_keys = load_baseline(bpath)
-
-if sub == "prune":
-    kept = sorted(baseline_keys & current_keys)
-    removed = len(baseline_keys) - len(kept)
-    write_baseline(bpath, kept)
-    print(f"Pruned {removed} fixed baseline entries from {baseline_path} ({len(kept)} remaining).")
-    sys.exit(0)
-
-# check
-new_violations = [f for f in findings if str(f["key"]) not in baseline_keys]
-immutable_violations = scan_immutable_rules()
-co_change_violations = scan_co_change_rules()
-all_new = new_violations + immutable_violations + co_change_violations
-stale = sorted(baseline_keys - current_keys)
-
-if all_new:
-    print(f"Found {len(all_new)} new ratchet violation(s):", file=sys.stderr)
-    for f in all_new:
-        loc = f"{f['path']}:{f['line']}" if f["line"] else str(f["path"])
-        print(f"  {loc} [{f['rule']}] {f['description']}", file=sys.stderr)
-        print(f"    {f['snippet']}", file=sys.stderr)
-    sys.exit(1)
-
-if stale:
-    print(
-        f"Note: {len(stale)} baseline entry/entries in {baseline_path} have been fixed "
-        f"— run `keel ratchet prune` to tighten the ratchet."
-    )
-    if strict_prune:
-        print("Failing because --strict-prune is set.", file=sys.stderr)
-        sys.exit(1)
-
-baselined_count = len(current_keys & baseline_keys)
-print(f"Ratchet check passed ({len(rules)} rules checked, {baselined_count} baselined, 0 new violations).")
-PY
-}
-
-cmd_rule() {
-  local sub=${1:-}
-  [ $# -gt 0 ] && shift
-  case "$sub" in
-    list|add|enable|disable|remove) ;;
-    *) die "usage: keel rule <list | add <id> --type pattern|path-immutable|co-change|root-guard ... | enable <id> | disable <id> | remove <id>>" ;;
-  esac
-  in_repo
-  py "$sub" "$@" <<'PY'
-from __future__ import annotations
-import pathlib
-import re
-import sys
-import yaml
-
-sub = sys.argv[1]
-args = sys.argv[2:]
-config_path = ".keel/ratchets.yml"
-
-def extract_config(argv: list[str]) -> tuple[str, list[str]]:
-    cfg = config_path
-    rest = []
-    i = 0
-    while i < len(argv):
-        if argv[i] == "--config":
-            if i + 1 >= len(argv):
-                sys.exit("error: --config requires a path")
-            cfg = argv[i + 1]
-            i += 2
-        else:
-            rest.append(argv[i])
-            i += 1
-    return cfg, rest
-
-config_path, args = extract_config(args)
-cpath = pathlib.Path(config_path)
-if not cpath.is_file():
-    sys.exit(f"error: ratchet config not found: {config_path} (enable with: keel enable ratchets)")
-
-doc = yaml.safe_load(cpath.read_text(encoding="utf-8")) or {}
-if not isinstance(doc, dict):
-    sys.exit(f"error: invalid YAML mapping in {config_path}")
-rules = list(doc.get("rules") or [])
-
-def save_doc(new_rules: list[dict[str, object]]) -> None:
-    doc["rules"] = new_rules
-    rendered = yaml.safe_dump(doc, sort_keys=False, allow_unicode=False)
-    yaml.safe_load(rendered)
-    cpath.write_text(rendered, encoding="utf-8")
-
-if sub == "list":
-    if not rules:
-        print(f"No rules configured in {config_path}.")
-        sys.exit(0)
-    for r in rules:
-        if not isinstance(r, dict):
-            continue
-        state = "on " if r.get("enabled", True) else "off"
-        kind = str(r.get("kind") or r.get("type") or "pattern")
-        desc = str(r.get("description") or r.get("message") or "")
-        print(f"  {state}  {r.get('id', '?'):28s} [{kind:14s}] {desc}")
-    sys.exit(0)
-
-if sub in ("enable", "disable", "remove"):
-    if len(args) != 1:
-        sys.exit(f"usage: keel rule {sub} <id> [--config FILE]")
-    target = args[0]
-    found = False
-    out = []
-    for r in rules:
-        if isinstance(r, dict) and str(r.get("id")) == target:
-            found = True
-            if sub == "remove":
-                continue
-            r = dict(r)
-            r["enabled"] = (sub == "enable")
-        out.append(r)
-    if not found:
-        sys.exit(f"error: rule {target!r} not found in {config_path}")
-    save_doc(out)
-    print(f"Rule '{target}' {sub}d in {config_path}.")
-    sys.exit(0)
-
-# add
-if not args or args[0].startswith("-"):
-    sys.exit("usage: keel rule add <id> --type pattern|path-immutable|co-change|root-guard [options]")
-rid = args[0]
-if not re.match(r"^[A-Za-z0-9._-]+$", rid):
-    sys.exit(f"error: invalid rule id {rid!r} (use letters, digits, ., _, -)")
-
-rtype = ""
-pattern = ""
-message = ""
-includes: list[str] = []
-excludes: list[str] = []
-when_list: list[str] = []
-require_list: list[str] = []
-allow_list: list[str] = []
-
-i = 1
-while i < len(args):
-    flag = args[i]
-    if i + 1 >= len(args):
-        sys.exit(f"error: {flag} requires a value")
-    val = args[i + 1]
-    if flag == "--type":
-        rtype = val.strip().lower()
-    elif flag == "--pattern":
-        pattern = val
-    elif flag in ("--message", "--description"):
-        message = val
-    elif flag == "--include":
-        includes.extend([p.strip() for p in val.split(",") if p.strip()])
-    elif flag == "--exclude":
-        excludes.extend([p.strip() for p in val.split(",") if p.strip()])
-    elif flag == "--when":
-        when_list.extend([p.strip() for p in val.split(",") if p.strip()])
-    elif flag == "--require":
-        require_list.extend([p.strip() for p in val.split(",") if p.strip()])
-    elif flag == "--allow":
-        allow_list.extend([p.strip() for p in val.split(",") if p.strip()])
-    else:
-        sys.exit(f"error: unknown option for rule add: {flag}")
-    i += 2
-
-if rtype not in ("pattern", "path-immutable", "co-change", "root-guard"):
-    sys.exit("error: --type must be one of: pattern, path-immutable, co-change, root-guard")
-
-entry: dict[str, object] = {"id": rid, "enabled": True, "kind": rtype}
-if rtype == "pattern":
-    if not pattern:
-        sys.exit("error: --type pattern requires --pattern '<regex>'")
-    try:
-        re.compile(pattern)
-    except re.error as exc:
-        sys.exit(f"error: invalid regex in --pattern: {exc}")
-    entry["severity"] = "error"
-    entry["description"] = message or f"Disallow pattern matching {pattern}"
-    if includes:
-        entry["include"] = includes
-    if excludes:
-        entry["exclude"] = excludes
-    entry["pattern"] = pattern
-elif rtype == "path-immutable":
-    if not includes:
-        sys.exit("error: --type path-immutable requires at least one --include '<glob>'")
-    entry["severity"] = "error"
-    entry["description"] = message or "Do not edit or delete immutable committed files."
-    entry["include"] = includes
-    if excludes:
-        entry["exclude"] = excludes
-elif rtype == "co-change":
-    if not when_list or not require_list:
-        sys.exit("error: --type co-change requires both --when '<glob>' and --require '<glob>'")
-    entry["when"] = when_list
-    entry["require"] = require_list
-    entry["message"] = message or "Companion files must be updated together in the same PR."
-elif rtype == "root-guard":
-    if not allow_list:
-        sys.exit("error: --type root-guard requires at least one --allow '<entry>'")
-    entry["allow"] = allow_list
-    entry["message"] = message or "Keep repository root clean; add entries only to allowed locations."
-
-new_rules = [r for r in rules if not (isinstance(r, dict) and str(r.get("id")) == rid)]
-new_rules.append(entry)
-save_doc(new_rules)
-print(f"Added {rtype} rule '{rid}' to {config_path}.")
-PY
-}
-
-cmd_action() {
-  local sub=${1:-}
-  [ $# -gt 0 ] && shift
-  case "$sub" in
-    list)
-      in_repo; need_installed
-      py "$(answers_json)" <<'PY'
-from __future__ import annotations
-import json, sys
-a = json.loads(sys.argv[1])
-actions = list(a.get("custom_actions") or [])
-if not actions:
-    print("No custom actions configured. Add one with: keel action add <name> --run '<cmd>'")
-    sys.exit(0)
-for item in actions:
-    name = item.get("name", "?")
-    target = f"uses={item['uses']}" if item.get("uses") else f"run={item.get('run', '')}"
-    req = "required" if item.get("required", True) else "optional"
-    timeout = item.get("timeout", 15)
-    paths = f" paths={item['paths']}" if item.get("paths") else ""
-    wdir = f" dir={item['working_directory']}" if item.get("working_directory") else ""
-    print(f"  action-{name:20s} [{req:8s}] timeout={timeout}m{wdir}{paths}  {target}")
-PY
-      ;;
-    add)
-      in_repo; need_installed; need_clean
-      local items
-      items=$(py "$(answers_json)" "$@" <<'PY'
-from __future__ import annotations
-import json, re, sys
-a = json.loads(sys.argv[1])
-args = sys.argv[2:]
-if not args or args[0].startswith("-"):
-    sys.exit("usage: keel action add <name> (--run '<cmd>' | --uses '<workflow>') [--dir PATH] [--paths GLOBS] [--required true|false] [--timeout N]")
-name = args[0]
-if not re.match(r"^[A-Za-z0-9._-]+$", name):
-    sys.exit(f"error: invalid action name {name!r} (use letters, digits, ., _, -)")
-entry: dict[str, object] = {"name": name}
-paths: list[str] = []
-i = 1
-while i < len(args):
-    flag = args[i]
-    if i + 1 >= len(args):
-        sys.exit(f"error: {flag} requires a value")
-    val = args[i + 1]
-    if flag == "--run":
-        entry["run"] = val
-    elif flag == "--uses":
-        entry["uses"] = val
-    elif flag in ("--dir", "--working-directory"):
-        entry["working_directory"] = val
-    elif flag == "--paths":
-        paths.extend([p.strip() for p in val.split(",") if p.strip()])
-    elif flag == "--required":
-        if val.lower() not in ("true", "false"):
-            sys.exit("error: --required must be true or false")
-        entry["required"] = (val.lower() == "true")
-    elif flag == "--timeout":
-        try:
-            t = int(val)
-            if t <= 0:
-                raise ValueError()
-        except ValueError:
-            sys.exit("error: --timeout must be a positive integer")
-        entry["timeout"] = t
-    else:
-        sys.exit(f"error: unknown option for action add: {flag}")
-    i += 2
-if bool(entry.get("run")) == bool(entry.get("uses")):
-    sys.exit("error: specify exactly one of --run '<cmd>' or --uses '<workflow>'")
-if paths:
-    entry["paths"] = paths
-items = [e for e in (a.get("custom_actions") or []) if e.get("name") != name]
-items.append(entry)
-print(json.dumps(items))
-PY
-) || exit 1
-      update_current --data "custom_actions=$items"
-      after_change
-      ;;
-    remove)
-      [ $# -eq 1 ] || die "usage: keel action remove <name>"
-      cmd_remove custom_actions "$1"
-      ;;
-    *)
-      die "usage: keel action <list | add <name> (--run '...' | --uses '...') [--dir ...] [--paths ...] [--required true|false] [--timeout N] | remove <name>>"
-      ;;
-  esac
-}
-
-cmd_arch() {
-  local sub=${1:-}
-  [ $# -gt 0 ] && shift
-  case "$sub" in
-    list|check|init|prune|add-rule) ;;
-    *) die "usage: keel arch <list | check [--base REF] [--strict-prune] | init | prune | add-rule <id> --from '<glob>' --forbid '<pattern>' --message '<why>'>" ;;
-  esac
-  in_repo
-  py "$sub" "$@" <<'PY'
-from __future__ import annotations
-import ast
-import pathlib
-import posixpath
-import re
-import subprocess
-import sys
-import yaml
-
-sub = sys.argv[1]
-argv = sys.argv[2:]
-
-config_path = ".keel/architecture.yml"
-baseline_path = ".keel/architecture-baseline.txt"
-strict_prune = False
-base_ref = ""
-rest: list[str] = []
-
-i = 0
-while i < len(argv):
-    tok = argv[i]
-    if tok == "--config":
-        if i + 1 >= len(argv): sys.exit("error: --config requires a path")
-        config_path = argv[i + 1]; i += 2
-    elif tok == "--baseline":
-        if i + 1 >= len(argv): sys.exit("error: --baseline requires a path")
-        baseline_path = argv[i + 1]; i += 2
-    elif tok == "--base":
-        if i + 1 >= len(argv): sys.exit("error: --base requires a git ref")
-        base_ref = argv[i + 1]; i += 2
-    elif tok == "--strict-prune":
-        strict_prune = True; i += 1
-    else:
-        rest.append(tok); i += 1
-
-cpath = pathlib.Path(config_path)
-if not cpath.is_file():
-    sys.exit(f"error: architecture config not found: {config_path} (enable with: keel enable architecture)")
-
-cfg = yaml.safe_load(cpath.read_text(encoding="utf-8")) or {}
-if not isinstance(cfg, dict):
-    sys.exit(f"error: invalid YAML mapping in {config_path}")
-
-def glob_to_regex(pat: str) -> re.Pattern[str]:
-    pat = pat.replace("\\", "/")
-    while pat.startswith("./"):
-        pat = pat[2:]
-    pat = pat.lstrip("/")
-    out = ["^"]
-    idx, n = 0, len(pat)
-    while idx < n:
-        if pat[idx:idx+3] == "**/":
-            out.append("(?:.*/)?"); idx += 3
-        elif pat[idx:idx+2] == "**":
-            out.append(".*"); idx += 2
-        elif pat[idx] == "*":
-            out.append("[^/]*"); idx += 1
-        elif pat[idx] == "?":
-            out.append("[^/]"); idx += 1
-        else:
-            out.append(re.escape(pat[idx])); idx += 1
-    out.append("$")
-    return re.compile("".join(out))
-
-def match_any(val: str, pats: list[re.Pattern[str]]) -> bool:
-    return any(p.match(val) for p in pats)
-
-if sub == "list":
-    mods = list(cfg.get("modules") or [])
-    rules = list(cfg.get("rules") or [])
-    if mods:
-        print("Modules:")
-        for m in mods:
-            if isinstance(m, dict):
-                print(f"  {m.get('name', '?'):20s} {m.get('path', '?'):30s} owner={m.get('owner', '-')}")
-    if not rules:
-        print(f"No architecture rules configured in {config_path}. Add one with: keel arch add-rule <id> --from '<glob>' --forbid '<pattern>' --message '<why>'")
-    else:
-        print("Rules:")
-        for r in rules:
-            if isinstance(r, dict):
-                st = "on " if r.get("enabled", True) else "off"
-                print(f"  {st}  {r.get('id', '?'):24s} from={r.get('from')} forbid={r.get('forbid_imports')} — {r.get('message', '')}")
-    sys.exit(0)
-
-if sub == "add-rule":
-    if not rest or rest[0].startswith("-"):
-        sys.exit("usage: keel arch add-rule <id> --from '<glob>' --forbid '<pattern>' --message '<why>' [--config FILE]")
-    rid = rest[0]
-    if not re.match(r"^[A-Za-z0-9._-]+$", rid):
-        sys.exit(f"error: invalid rule id {rid!r}")
-    from_globs: list[str] = []
-    forbids: list[str] = []
-    message = ""
-    j = 1
-    while j < len(rest):
-        fl = rest[j]
-        if j + 1 >= len(rest): sys.exit(f"error: {fl} requires a value")
-        val = rest[j + 1]
-        if fl == "--from":
-            from_globs.extend([p.strip() for p in val.split(",") if p.strip()])
-        elif fl in ("--forbid", "--forbid-import"):
-            forbids.extend([p.strip() for p in val.split(",") if p.strip()])
-        elif fl == "--message":
-            message = val
-        else:
-            sys.exit(f"error: unknown option for arch add-rule: {fl}")
-        j += 2
-    if not from_globs or not forbids:
-        sys.exit("error: arch add-rule requires --from '<glob>' and --forbid '<pattern>'")
-    rules = [r for r in (cfg.get("rules") or []) if not (isinstance(r, dict) and str(r.get("id")) == rid)]
-    rules.append({
-        "id": rid,
-        "enabled": True,
-        "from": from_globs,
-        "forbid_imports": forbids,
-        "message": message or f"Forbidden dependency matching {forbids}",
-    })
-    cfg["rules"] = rules
-    rendered = yaml.safe_dump(cfg, sort_keys=False, allow_unicode=False)
-    yaml.safe_load(rendered)
-    cpath.write_text(rendered, encoding="utf-8")
-    print(f"Added architecture rule '{rid}' to {config_path}.")
-    sys.exit(0)
-
-global_ex = [glob_to_regex(str(p)) for p in (cfg.get("exclude") or [])]
-rules = [r for r in (cfg.get("rules") or []) if isinstance(r, dict) and r.get("enabled", True)]
-
-def list_repo_files(tracked_only: bool) -> list[str]:
-    cmd = ["git", "ls-files"] if tracked_only else ["git", "ls-files", "-co", "--exclude-standard"]
-    out = subprocess.check_output(cmd, text=True).splitlines()
-    return sorted({p.replace("\\", "/") for p in out if p and pathlib.Path(p).is_file()})
-
-def extract_go_imports(text: str) -> list[tuple[int, str]]:
-    results: list[tuple[int, str]] = []
-    lines = text.splitlines()
-    in_block = False
-    in_comment = False
-    for lineno, raw in enumerate(lines, 1):
-        line = raw
-        if in_comment:
-            if "*/" in line:
-                line = line.split("*/", 1)[1]
-                in_comment = False
-            else:
-                continue
-        while "/*" in line:
-            before, rest_part = line.split("/*", 1)
-            if "*/" in rest_part:
-                line = before + " " + rest_part.split("*/", 1)[1]
-            else:
-                line = before
-                in_comment = True
-                break
-        line = line.split("//", 1)[0].strip()
-        if not line:
-            continue
-        if in_block:
-            if line.startswith(")"):
-                in_block = False
-                continue
-            m = re.search(r'"([^"]+)"', line)
-            if m:
-                results.append((lineno, m.group(1)))
-            if ")" in line:
-                in_block = False
-            continue
-        if re.match(r"^import\s*\(", line):
-            in_block = True
-            m = re.search(r'"([^"]+)"', line)
-            if m:
-                results.append((lineno, m.group(1)))
-            if ")" in line:
-                in_block = False
-        else:
-            m = re.match(r'^import\s+(?:[A-Za-z0-9_.]+\s+)?"([^"]+)"', line)
-            if m:
-                results.append((lineno, m.group(1)))
-    return results
-
-def extract_ts_js_imports(rel: str, text: str) -> list[tuple[int, list[str]]]:
-    # Preserve line numbers when stripping block comments.
-    def blank_comment(m: re.Match[str]) -> str:
-        return "\n" * m.group(0).count("\n")
-    cleaned = re.sub(r"/\*.*?\*/", blank_comment, text, flags=re.S)
-    cleaned = re.sub(r"(?m)//[^\n]*$", "", cleaned)
-    patterns = [
-        re.compile(r"""(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s+["']([^"']+)["']""", re.M),
-        re.compile(r"""(?:^|[;\n])\s*import\s+["']([^"']+)["']""", re.M),
-        re.compile(r"""\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)"""),
-    ]
-    seen: set[tuple[int, str]] = set()
-    results: list[tuple[int, list[str]]] = []
-    rel_dir = posixpath.dirname(rel)
-    for pat in patterns:
-        for m in pat.finditer(cleaned):
-            spec = m.group(1).strip()
-            lineno = cleaned[:m.end(1)].count("\n") + 1
-            if (lineno, spec) in seen:
-                continue
-            seen.add((lineno, spec))
-            candidates = [spec]
-            if spec.startswith("."):
-                resolved = posixpath.normpath(posixpath.join(rel_dir, spec))
-                if resolved not in candidates:
-                    candidates.append(resolved)
-            results.append((lineno, candidates))
-    results.sort(key=lambda x: x[0])
-    return results
-
-def extract_python_imports(text: str) -> list[tuple[int, str]]:
-    results: list[tuple[int, str]] = []
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        for lineno, line in enumerate(text.splitlines(), 1):
-            m = re.match(r"^\s*import\s+([A-Za-z0-9_.,\s]+)", line)
-            if m:
-                for part in m.group(1).split(","):
-                    mod = part.strip().split()[0]
-                    if mod:
-                        results.append((lineno, mod))
-            m2 = re.match(r"^\s*from\s+(\.*[A-Za-z0-9_.]*)\s+import\b", line)
-            if m2 and m2.group(1):
-                results.append((lineno, m2.group(1)))
-        return results
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                results.append((node.lineno, alias.name))
-        elif isinstance(node, ast.ImportFrom):
-            prefix = "." * node.level
-            if node.module:
-                results.append((node.lineno, prefix + node.module))
-            else:
-                for alias in node.names:
-                    results.append((node.lineno, prefix + alias.name))
-    results.sort(key=lambda x: x[0])
-    return results
-
-def import_matches(target: str, pattern: str) -> bool:
-    pat = pattern.strip()
-    if any(ch in pat for ch in ("*", "?", "[")):
-        return bool(glob_to_regex(pat).match(target))
-    if target == pat or target.startswith(pat + "/") or target.startswith(pat + "."):
-        return True
-    if ("/" + pat + "/") in ("/" + target + "/") or target.endswith("/" + pat):
-        return True
-    return False
-
-def extract_imports_for_file(rel: str, text: str) -> list[tuple[int, str, list[str]]]:
-    ext = pathlib.Path(rel).suffix.lower()
-    if ext == ".go":
-        return [(ln, imp, [imp]) for ln, imp in extract_go_imports(text)]
-    if ext in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
-        return [(ln, cands[0], cands) for ln, cands in extract_ts_js_imports(rel, text)]
-    if ext == ".py":
-        return [(ln, imp, [imp]) for ln, imp in extract_python_imports(text)]
-    return []
-
-def scan(files: list[str]) -> list[dict[str, object]]:
-    findings: list[dict[str, object]] = []
-    for rule in rules:
-        rid = str(rule["id"])
-        msg = str(rule.get("message") or rule.get("description") or "Forbidden import boundary violation.")
-        from_pats = [glob_to_regex(str(p)) for p in (rule.get("from") or [])]
-        exc_pats = [glob_to_regex(str(p)) for p in (rule.get("exclude") or [])]
-        forbids = [str(p) for p in (rule.get("forbid_imports") or [])]
-        allow_re = re.compile(r"keel:allow\s+(?:" + re.escape(rid) + r"|all)\b")
-        for rel in files:
-            if match_any(rel, global_ex) or match_any(rel, exc_pats):
-                continue
-            if not from_pats or not match_any(rel, from_pats):
-                continue
-            try:
-                text = pathlib.Path(rel).read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            lines = text.splitlines()
-            occ: dict[str, int] = {}
-            for lineno, display_imp, candidates in extract_imports_for_file(rel, text):
-                raw_line = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
-                if allow_re.search(raw_line):
-                    continue
-                hit = next((fpat for fpat in forbids if any(import_matches(c, fpat) for c in candidates)), None)
-                if hit is not None:
-                    count = occ.get(display_imp, 0) + 1
-                    occ[display_imp] = count
-                    key = f"{rid}|{rel}|{display_imp}#{count}"
-                    findings.append({
-                        "key": key,
-                        "rule": rid,
-                        "path": rel,
-                        "line": lineno,
-                        "import": display_imp,
-                        "pattern": hit,
-                        "message": msg,
-                    })
-    return findings
-
-def load_baseline(path: pathlib.Path) -> set[str]:
-    if not path.is_file():
-        return set()
-    return {ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")}
-
-def write_baseline(path: pathlib.Path, entries: list[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    header = [
-        "# keel architecture baseline (managed by `keel arch init` and `keel arch prune`).",
-        "# Format: <rule-id>|<path>|<import-target>#<occurrence>",
-        "# Never add entries by hand — boundary violations may only go down.",
-    ]
-    path.write_text("\n".join(header + sorted(set(entries))) + "\n", encoding="utf-8")
-
-bpath = pathlib.Path(baseline_path)
-
-if sub == "init":
-    files = list_repo_files(tracked_only=True)
-    findings = scan(files)
-    write_baseline(bpath, [str(f["key"]) for f in findings])
-    print(f"Wrote {len(findings)} architecture baseline entries to {baseline_path}.")
-    sys.exit(0)
-
-files = list_repo_files(tracked_only=False)
-findings = scan(files)
-current_keys = {str(f["key"]) for f in findings}
-baseline_keys = load_baseline(bpath)
-
-if sub == "prune":
-    kept = sorted(baseline_keys & current_keys)
-    removed = len(baseline_keys) - len(kept)
-    write_baseline(bpath, kept)
-    print(f"Pruned {removed} fixed architecture baseline entries from {baseline_path} ({len(kept)} remaining).")
-    sys.exit(0)
-
-# check
-new_violations = [f for f in findings if str(f["key"]) not in baseline_keys]
-stale = sorted(baseline_keys - current_keys)
-if new_violations:
-    print(f"Found {len(new_violations)} architecture boundary violation(s):", file=sys.stderr)
-    for f in new_violations:
-        print(f"  {f['path']}:{f['line']} [{f['rule']}] imports '{f['import']}' (forbidden by '{f['pattern']}')", file=sys.stderr)
-        print(f"    {f['message']}", file=sys.stderr)
-    sys.exit(1)
-
-if stale:
-    print(f"Note: {len(stale)} architecture baseline entry/entries fixed — run `keel arch prune` to tighten.")
-    if strict_prune:
-        print("Failing because --strict-prune is set.", file=sys.stderr)
-        sys.exit(1)
-
-baselined_count = len(current_keys & baseline_keys)
-print(f"Architecture check passed ({len(rules)} rules checked, {baselined_count} baselined, 0 new violations).")
-PY
-}
-
-cmd_probe() {
-  local sub=${1:-}
-  [ $# -gt 0 ] && shift
-  [ "$sub" = "run" ] || die "usage: keel probe run [--config ops/probes.yml] [--state FILE] [--dry-run] [--heartbeat]"
-  local config="ops/probes.yml" state_file="" dry_run="false" heartbeat="false"
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --config) [ $# -ge 2 ] || die "--config requires a path"; config=$2; shift ;;
-      --state) [ $# -ge 2 ] || die "--state requires a path"; state_file=$2; shift ;;
-      --dry-run) dry_run="true" ;;
-      --heartbeat) heartbeat="true" ;;
-      *) die "unknown option for probe run: $1" ;;
-    esac
-    shift
-  done
-  in_repo
-  [ -f "$config" ] || die "probe config not found: $config (enable with: keel enable probes)"
-  py "$config" "$state_file" "$dry_run" "$heartbeat" <<'PY'
-from __future__ import annotations
-import base64
-import datetime
-import hashlib
-import hmac
-import json
-import os
-import pathlib
-import sys
-import time
-import urllib.error
-import urllib.request
-import yaml
-
-config_path, state_path, dry_run_str, heartbeat_str = sys.argv[1:5]
-dry_run = dry_run_str == "true"
-heartbeat = heartbeat_str == "true"
-
-try:
-    cfg = yaml.safe_load(pathlib.Path(config_path).read_text(encoding="utf-8"))
-except Exception as exc:
-    sys.exit(f"error: failed to parse {config_path}: {exc}")
-
-if not isinstance(cfg, dict):
-    sys.exit(f"error: {config_path} must be a YAML mapping")
-
-alert_format = str(cfg.get("alert_format", "feishu")).lower()
-if alert_format not in ("feishu", "slack", "webhook"):
-    sys.exit(f"error: alert_format must be feishu, slack, or webhook (got {alert_format!r})")
-
-repeat_minutes = float(cfg.get("repeat_alert_minutes", 60))
-notify_retries = max(1, int(cfg.get("notify_retries", 3)))
-notify_retry_delay = max(0.0, float(cfg.get("notify_retry_delay_seconds", 1)))
-sign_secret = os.environ.get("FEISHU_SIGN_SECRET", "").strip()
-fallback_url = os.environ.get("ALERT_WEBHOOK_FALLBACK", "").strip()
-routing = cfg.get("routing") or {}
-if not isinstance(routing, dict):
-    sys.exit("error: routing must be a mapping of route_name -> ENV_VAR")
-
-probes: list[tuple[str, dict[str, object]]] = []
-for kind in ("endpoints", "vendors"):
-    items = cfg.get(kind)
-    if items is None:
-        continue
-    if not isinstance(items, list):
-        sys.exit(f"error: {kind} must be a list")
-    for idx, item in enumerate(items):
-        if not isinstance(item, dict):
-            sys.exit(f"error: {kind}[{idx}] must be a mapping")
-        name = item.get("name")
-        url = item.get("url")
-        if not isinstance(name, str) or not name.strip():
-            sys.exit(f"error: {kind}[{idx}] requires a non-empty name")
-        if not isinstance(url, str) or not (url.startswith("http://") or url.startswith("https://")):
-            sys.exit(f"error: {kind}[{idx}] ({name}) requires an http(s):// url")
-        route = item.get("route")
-        if route is not None and str(route) not in routing:
-            sys.exit(f"error: {kind}[{idx}] ({name}) references unknown route {route!r}")
-        probes.append((kind[:-1], item))
-
-state: dict[str, dict[str, object]] = {}
-if state_path and pathlib.Path(state_path).is_file():
-    try:
-        loaded = json.loads(pathlib.Path(state_path).read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-            state = loaded
-    except Exception:
-        state = {}
-
-now = time.time()
-now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-def sign_feishu(payload: dict[str, object], secret: str) -> dict[str, object]:
-    if not secret:
-        return payload
-    out = dict(payload)
-    ts = str(int(time.time()))
-    sig_key = f"{ts}\n{secret}".encode("utf-8")
-    sig = base64.b64encode(hmac.new(sig_key, b"", digestmod=hashlib.sha256).digest()).decode("utf-8")
-    out["timestamp"] = ts
-    out["sign"] = sig
-    return out
-
-def format_payload(fmt: str, event: str, severity: str, route: str, title: str, detail: str, meta: dict[str, object]) -> dict[str, object]:
-    if fmt == "feishu":
-        color = "red" if event in ("FIRING", "ONGOING") else ("green" if event == "RESOLVED" else "blue")
-        return sign_feishu({
-            "msg_type": "interactive",
-            "card": {
-                "header": {
-                    "title": {"tag": "plain_text", "content": title},
-                    "template": color,
-                },
-                "elements": [{"tag": "markdown", "content": detail}],
-            },
-        }, sign_secret)
-    if fmt == "slack":
-        return {
-            "text": f"{title}\n{detail}",
-            "blocks": [
-                {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": detail}},
-            ],
-        }
-    return {
-        "event": f"probe.{event.lower()}",
-        "severity": severity,
-        "route": route,
-        "title": title,
-        "detail": detail,
-        "timestamp": now_iso,
-        **meta,
-    }
-
-def validate_receipt(fmt: str, status: int, body: str) -> tuple[bool, bool, str]:
-    if status == 429 or status >= 500:
-        return False, True, f"HTTP {status}: {body[:200]}"
-    if status < 200 or status >= 300:
-        return False, False, f"HTTP {status}: {body[:200]}"
-    if fmt == "feishu":
-        try:
-            parsed = json.loads(body) if body.strip() else {}
-        except json.JSONDecodeError:
-            return False, False, f"Feishu non-JSON response on HTTP {status}: {body[:200]}"
-        if not isinstance(parsed, dict) or (parsed.get("code") != 0 and parsed.get("StatusCode") != 0):
-            err_code = parsed.get("code", parsed.get("StatusCode")) if isinstance(parsed, dict) else "?"
-            msg = (parsed.get("msg") or parsed.get("StatusMessage") or body[:200]) if isinstance(parsed, dict) else body[:200]
-            return False, False, f"Feishu error code={err_code}: {msg}"
-        return True, False, f"HTTP {status} (feishu ok)"
-    if fmt == "slack":
-        stripped = body.strip()
-        if stripped.startswith("{"):
-            try:
-                parsed = json.loads(stripped)
-                if isinstance(parsed, dict) and parsed.get("ok") is False:
-                    return False, False, f"Slack error: {parsed.get('error', stripped[:200])}"
-            except json.JSONDecodeError:
-                pass
-    return True, False, f"HTTP {status}"
-
-def post_reliable(url: str, fmt: str, payload: dict[str, object]) -> tuple[bool, int, str]:
-    last_detail = ""
-    for attempt in range(1, notify_retries + 1):
-        body_payload = sign_feishu(payload, sign_secret) if fmt == "feishu" else payload
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body_payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "keel-probes/1"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                status = resp.getcode()
-                body = resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            status = exc.code
-            body = exc.read().decode("utf-8", errors="replace")
-        except Exception as exc:
-            last_detail = f"network error: {exc}"
-            if attempt < notify_retries:
-                time.sleep(notify_retry_delay * (2 ** (attempt - 1)))
-            continue
-        ok_resp, retryable, detail = validate_receipt(fmt, status, body)
-        if ok_resp:
-            return True, attempt, detail
-        last_detail = detail
-        if retryable and attempt < notify_retries:
-            time.sleep(notify_retry_delay * (2 ** (attempt - 1)))
-        elif not retryable:
-            return False, attempt, last_detail
-    return False, notify_retries, last_detail
-
-delivery_receipts: list[tuple[str, str, int, bool, str]] = []
-
-def deliver(route: str, payload: dict[str, object]) -> None:
-    env_var = str(routing.get(route, ""))
-    if dry_run:
-        print(f"  [dry-run alert] route={route} env={env_var or '(unmapped)'} format={alert_format}")
-        print(json.dumps(payload, indent=2))
-        return
-    if not env_var:
-        print(f"  skip alert: route '{route}' has no environment variable mapping")
-        return
-    webhook_url = os.environ.get(env_var, "").strip()
-    if not webhook_url and not fallback_url:
-        print(f"  skip alert: route '{route}' ({env_var} not set)")
-        return
-    delivered = False
-    used_fb = False
-    attempts = 0
-    detail = ""
-    if webhook_url:
-        ok_send, att, det = post_reliable(webhook_url, alert_format, payload)
-        attempts += att
-        if ok_send:
-            delivered = True
-            detail = det
-        else:
-            detail = f"primary failed ({det})"
-    if not delivered and fallback_url:
-        used_fb = True
-        ok_fb, att_fb, det_fb = post_reliable(fallback_url, alert_format, payload)
-        attempts += att_fb
-        if ok_fb:
-            delivered = True
-            detail = f"delivered via fallback ({det_fb})"
-        else:
-            detail = f"{detail}; fallback failed ({det_fb})" if webhook_url else f"fallback failed ({det_fb})"
-    delivery_receipts.append((route, "delivered" if delivered else "failed", attempts, used_fb, detail))
-    if delivered:
-        print(f"  sent alert: route={route} attempts={attempts} fallback={used_fb} ({detail})")
-    else:
-        print(f"  warning: alert delivery failed for route={route}: {detail}", file=sys.stderr)
-
-failed_count = 0
-passed_count = 0
-new_state: dict[str, dict[str, object]] = dict(state)
-
-for kind, item in probes:
-    name = str(item["name"])
-    url = str(item["url"])
-    method = str(item.get("method", "GET")).upper()
-    raw_expect = item.get("expect_status", [200])
-    expect_status = [int(raw_expect)] if isinstance(raw_expect, int) else [int(x) for x in raw_expect]
-    timeout_s = max(0.1, float(item.get("timeout_ms", 5000)) / 1000.0)
-    expect_body = str(item.get("expect_body", "") or "")
-    severity = str(item.get("severity", "P1"))
-    route = str(item.get("route", "p0_prod" if kind == "endpoint" else "ext_api"))
-    headers = {"User-Agent": "keel-probes/1"}
-    if isinstance(item.get("headers"), dict):
-        for hk, hv in item["headers"].items():
-            headers[str(hk)] = str(hv)
-
-    start = time.monotonic()
-    status_code = None
-    body = ""
-    err_msg = ""
-    try:
-        req = urllib.request.Request(url, method=method, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            status_code = resp.getcode()
-            body = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        status_code = exc.code
-        body = exc.read().decode("utf-8", errors="replace")
-    except Exception as exc:
-        err_msg = str(exc)
-
-    latency_ms = round((time.monotonic() - start) * 1000, 1)
-    reasons = []
-    if err_msg:
-        reasons.append(err_msg)
-    else:
-        if status_code not in expect_status:
-            reasons.append(f"status {status_code} not in {expect_status}")
-        if expect_body and expect_body not in body:
-            reasons.append(f"body missing {expect_body!r}")
-
-    ok_probe = len(reasons) == 0
-    if ok_probe:
-        passed_count += 1
-        print(f"  OK   [{kind}] {name} ({method} {url}) -> {status_code} in {latency_ms}ms")
-    else:
-        failed_count += 1
-        print(f"  FAIL [{kind}] {name} ({method} {url}) -> {'; '.join(reasons)} ({latency_ms}ms)")
-
-    prev = state.get(name) if isinstance(state.get(name), dict) else {}
-    prev_status = str(prev.get("status", "ok"))
-    last_notified = float(prev.get("last_notified", 0) or 0)
-    since = float(prev.get("since", now) or now)
-
-    event = None
-    if not ok_probe:
-        if prev_status != "fail":
-            event = "FIRING"
-            since = now
-        elif (now - last_notified) >= repeat_minutes * 60:
-            event = "ONGOING"
-        new_state[name] = {
-            "status": "fail",
-            "since": since,
-            "last_notified": now if event else last_notified,
-            "last_error": "; ".join(reasons),
-        }
-    else:
-        if prev_status == "fail":
-            event = "RESOLVED"
-        new_state[name] = {
-            "status": "ok",
-            "since": now if prev_status == "fail" else since,
-            "last_notified": now if event else last_notified,
-            "last_error": "",
-        }
-
-    if event:
-        title = f"[{severity}][{event}] {name}"
-        detail = (
-            f"**Probe:** {name} ({kind})\n"
-            f"**URL:** {method} {url}\n"
-            f"**Result:** {'OK' if ok_probe else '; '.join(reasons)}\n"
-            f"**Latency:** {latency_ms}ms\n"
-            f"**Time (UTC):** {now_iso}"
-        )
-        payload = format_payload(
-            alert_format,
-            event,
-            severity,
-            route,
-            title,
-            detail,
-            {
-                "probe": name,
-                "kind": kind,
-                "url": url,
-                "status": "ok" if ok_probe else "fail",
-                "http_status": status_code,
-                "latency_ms": latency_ms,
-                "error": "; ".join(reasons),
-            },
-        )
-        deliver(route, payload)
-
-if not probes:
-    print(f"Config valid ({config_path}): 0 probes configured (add entries under endpoints: or vendors:).")
-
-if heartbeat:
-    hb_env = str(routing.get("heartbeat", ""))
-    p0_env = str(routing.get("p0_prod", ""))
-    if not hb_env:
-        print("  skip heartbeat: no 'heartbeat' route defined in routing")
-    elif p0_env and hb_env == p0_env:
-        print("  skip heartbeat: refusing to send OK heartbeat to the p0_prod channel", file=sys.stderr)
-    else:
-        title = f"[HEARTBEAT] probes summary ({passed_count} ok, {failed_count} failed)"
-        detail = (
-            f"**Probes checked:** {len(probes)}\n"
-            f"**Passed:** {passed_count}\n"
-            f"**Failed:** {failed_count}\n"
-            f"**Time (UTC):** {now_iso}"
-        )
-        payload = format_payload(
-            alert_format,
-            "HEARTBEAT",
-            "INFO",
-            "heartbeat",
-            title,
-            detail,
-            {"total": len(probes), "passed": passed_count, "failed": failed_count},
-        )
-        deliver("heartbeat", payload)
-
-if state_path and not dry_run:
-    spath = pathlib.Path(state_path)
-    spath.parent.mkdir(parents=True, exist_ok=True)
-    spath.write_text(json.dumps(new_state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
-if summary_path and delivery_receipts:
-    with open(summary_path, "a", encoding="utf-8") as fh:
-        fh.write("\n### Probe Notification Receipts\n\n")
-        fh.write("| Route | Status | Attempts | Fallback | Detail |\n| --- | --- | --- | --- | --- |\n")
-        for r_name, r_status, r_att, r_fb, r_det in delivery_receipts:
-            fh.write(f"| `{r_name}` | `{r_status}` | {r_att} | `{'yes' if r_fb else 'no'}` | {r_det} |\n")
-
-sys.exit(1 if failed_count > 0 else 0)
-PY
-}
-
-cmd_notify() {
-  local sub=${1:-}
-  [ $# -gt 0 ] && shift
-  [ "$sub" = "test" ] || die "usage: keel notify test [--route p0_prod] [--provider feishu|slack|webhook] [--url URL] [--fallback-url URL] [--sign-secret SECRET] [--retries N] [--retry-delay SEC] [--config ops/probes.yml] [--dry-run]"
-  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    cd "$(git rev-parse --show-toplevel)"
-  fi
-  py "$@" <<'PY'
-from __future__ import annotations
-import base64
-import datetime
-import hashlib
-import hmac
-import json
-import os
-import pathlib
-import sys
-import time
-import urllib.error
-import urllib.request
-import yaml
-
-args = sys.argv[1:]
-route = "p0_prod"
-provider = ""
-primary_url = ""
-fallback_url = ""
-sign_secret = ""
-retries = 3
-retry_delay = 1.0
-config_path = "ops/probes.yml"
-dry_run = False
-
-i = 0
-while i < len(args):
-    tok = args[i]
-    if tok == "--dry-run":
-        dry_run = True; i += 1
-    elif tok in ("--route", "--provider", "--url", "--fallback-url", "--sign-secret", "--retries", "--retry-delay", "--config"):
-        if i + 1 >= len(args):
-            sys.exit(f"error: {tok} requires a value")
-        val = args[i + 1]
-        if tok == "--route": route = val
-        elif tok == "--provider": provider = val.strip().lower()
-        elif tok == "--url": primary_url = val.strip()
-        elif tok == "--fallback-url": fallback_url = val.strip()
-        elif tok == "--sign-secret": sign_secret = val.strip()
-        elif tok == "--retries": retries = max(1, int(val))
-        elif tok == "--retry-delay": retry_delay = max(0.0, float(val))
-        elif tok == "--config": config_path = val
-        i += 2
-    else:
-        sys.exit(f"error: unknown option for notify test: {tok}")
-
-default_routing = {
-    "p0_prod": "ALERT_WEBHOOK_P0_PROD",
-    "release_git": "ALERT_WEBHOOK_RELEASE_GIT",
-    "data_pipeline": "ALERT_WEBHOOK_DATA_PIPELINE",
-    "db_errors": "ALERT_WEBHOOK_DB_ERRORS",
-    "ext_api": "ALERT_WEBHOOK_EXT_API",
-    "heartbeat": "ALERT_WEBHOOK_HEARTBEAT",
-}
-routing = dict(default_routing)
-cfg_provider = ""
-
-if pathlib.Path(config_path).is_file():
-    try:
-        pcfg = yaml.safe_load(pathlib.Path(config_path).read_text(encoding="utf-8")) or {}
-        if isinstance(pcfg, dict):
-            if isinstance(pcfg.get("routing"), dict):
-                routing.update({str(k): str(v) for k, v in pcfg["routing"].items()})
-            if pcfg.get("alert_format"):
-                cfg_provider = str(pcfg["alert_format"]).strip().lower()
-    except Exception:
-        pass
-
-ans_provider = ""
-if pathlib.Path(".keel/answers.yml").is_file():
-    try:
-        acfg = yaml.safe_load(pathlib.Path(".keel/answers.yml").read_text(encoding="utf-8")) or {}
-        if isinstance(acfg, dict) and acfg.get("alert_provider"):
-            ans_provider = str(acfg["alert_provider"]).strip().lower()
-    except Exception:
-        pass
-
-provider = provider or cfg_provider or ans_provider or "feishu"
-if provider not in ("feishu", "slack", "webhook"):
-    sys.exit(f"error: provider must be feishu, slack, or webhook (got {provider!r})")
-
-env_var = routing.get(route, "")
-if not primary_url:
-    primary_url = (os.environ.get(env_var, "") if env_var else "").strip() or os.environ.get("ALERT_WEBHOOK_URL", "").strip()
-if not fallback_url:
-    fallback_url = os.environ.get("ALERT_WEBHOOK_FALLBACK", "").strip()
-if not sign_secret:
-    sign_secret = os.environ.get("FEISHU_SIGN_SECRET", "").strip()
-
-now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-title = f"[TEST][{route}] keel notification self-test"
-message = f"Verified reliable notification delivery for route `{route}` at {now_iso}."
-
-def build_payload(card_title: str, card_message: str) -> dict[str, object]:
-    if provider == "feishu":
-        payload: dict[str, object] = {
-            "msg_type": "interactive",
-            "card": {
-                "header": {"title": {"tag": "plain_text", "content": card_title}, "template": "blue"},
-                "elements": [{"tag": "markdown", "content": card_message}],
-            },
-        }
-        if sign_secret:
-            ts = str(int(time.time()))
-            sig_key = f"{ts}\n{sign_secret}".encode("utf-8")
-            sig = base64.b64encode(hmac.new(sig_key, b"", digestmod=hashlib.sha256).digest()).decode("utf-8")
-            payload["timestamp"] = ts
-            payload["sign"] = sig
-        return payload
-    if provider == "slack":
-        return {
-            "text": f"{card_title}\n{card_message}",
-            "blocks": [
-                {"type": "header", "text": {"type": "plain_text", "text": card_title[:150]}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": card_message}},
-            ],
-        }
-    return {
-        "event": "notify.test",
-        "severity": "INFO",
-        "route": route,
-        "title": card_title,
-        "message": card_message,
-        "timestamp": now_iso,
-    }
-
-def validate_receipt(status: int, body: str) -> tuple[bool, bool, str]:
-    if status == 429 or status >= 500:
-        return False, True, f"HTTP {status}: {body[:200]}"
-    if status < 200 or status >= 300:
-        return False, False, f"HTTP {status}: {body[:200]}"
-    if provider == "feishu":
-        try:
-            parsed = json.loads(body) if body.strip() else {}
-        except json.JSONDecodeError:
-            return False, False, f"Feishu returned non-JSON on HTTP {status}: {body[:200]}"
-        if not isinstance(parsed, dict) or (parsed.get("code") != 0 and parsed.get("StatusCode") != 0):
-            err_code = parsed.get("code", parsed.get("StatusCode")) if isinstance(parsed, dict) else "?"
-            msg = (parsed.get("msg") or parsed.get("StatusMessage") or body[:200]) if isinstance(parsed, dict) else body[:200]
-            return False, False, f"Feishu error code={err_code}: {msg}"
-        return True, False, f"HTTP {status} (feishu ok)"
-    if provider == "slack":
-        stripped = body.strip()
-        if stripped.startswith("{"):
-            try:
-                parsed = json.loads(stripped)
-                if isinstance(parsed, dict) and parsed.get("ok") is False:
-                    return False, False, f"Slack error: {parsed.get('error', stripped[:200])}"
-            except json.JSONDecodeError:
-                pass
-    return True, False, f"HTTP {status}"
-
-def send_with_retries(url: str, card_title: str, card_message: str) -> tuple[bool, int, str]:
-    last_detail = ""
-    for attempt in range(1, retries + 1):
-        payload = build_payload(card_title, card_message)
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "keel-notify/1"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                status = resp.getcode()
-                body = resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            status = exc.code
-            body = exc.read().decode("utf-8", errors="replace")
-        except Exception as exc:
-            last_detail = f"network error: {exc}"
-            if attempt < retries:
-                time.sleep(retry_delay * (2 ** (attempt - 1)))
-            continue
-        ok_resp, retryable, detail = validate_receipt(status, body)
-        if ok_resp:
-            return True, attempt, detail
-        last_detail = detail
-        if retryable and attempt < retries:
-            time.sleep(retry_delay * (2 ** (attempt - 1)))
-        elif not retryable:
-            return False, attempt, last_detail
-    return False, retries, last_detail
-
-if dry_run:
-    print(f"[dry-run] provider={provider} route={route} env={env_var or 'ALERT_WEBHOOK_URL'} signed={bool(sign_secret and provider == 'feishu')} fallback={bool(fallback_url)}")
-    print(json.dumps(build_payload(title, message), indent=2))
-    sys.exit(0)
-
-if not primary_url and not fallback_url:
-    sys.exit(f"error: no webhook URL configured for route '{route}' (set {env_var or 'ALERT_WEBHOOK_URL'} or pass --url)")
-
-delivered = False
-used_fallback = False
-attempts = 0
-detail = ""
-
-if primary_url:
-    ok_send, att, det = send_with_retries(primary_url, title, message)
-    attempts += att
-    if ok_send:
-        delivered = True
-        detail = det
-    else:
-        detail = f"primary failed ({det})"
-
-if not delivered and fallback_url:
-    used_fallback = True
-    fb_title = f"[FALLBACK] {title}" if primary_url else title
-    fb_msg = (f"{message}\n\n_Primary error: {detail}_") if primary_url else message
-    ok_fb, att_fb, det_fb = send_with_retries(fallback_url, fb_title, fb_msg)
-    attempts += att_fb
-    if ok_fb:
-        delivered = True
-        detail = f"delivered via fallback ({det_fb})"
-    else:
-        detail = f"{detail}; fallback failed ({det_fb})" if primary_url else f"fallback failed ({det_fb})"
-
-if delivered:
-    print(f"Notification delivered (provider={provider}, route={route}, attempts={attempts}, fallback={used_fallback}): {detail}")
-    sys.exit(0)
-
-sys.exit(f"error: notification delivery failed (provider={provider}, route={route}, attempts={attempts}): {detail}")
-PY
-}
-
 # ------------------------------------------------------------------ main
 
 main() {
@@ -2205,26 +2233,23 @@ main() {
   [ $# -gt 0 ] && shift
   case "$cmd" in
     init) cmd_init "$@" ;;
+    sync) cmd_sync "$@" ;;
+    check) cmd_check "$@" ;;
+    notify-test) cmd_notify_test "$@" ;;
+    update|upgrade) cmd_update "$@" ;;
     status) cmd_status ;;
+    # Advanced / compatibility commands
     doctor) cmd_doctor ;;
-    components) cmd_components ;;
+    hooks) cmd_hooks ;;
+    github) cmd_github "$@" ;;
     config) cmd_config "$@" ;;
+    components) cmd_components ;;
     enable) toggle_components enable "$@" ;;
     disable) toggle_components disable "$@" ;;
     set) cmd_set "$@" ;;
     add) cmd_add "$@" ;;
     remove) cmd_remove "$@" ;;
-    update|upgrade) cmd_update "$@" ;;
-    hooks) cmd_hooks ;;
-    github) cmd_github "$@" ;;
     lint-commit) cmd_lint_commit "$@" ;;
-    module) cmd_module "$@" ;;
-    action) cmd_action "$@" ;;
-    arch) cmd_arch "$@" ;;
-    ratchet) cmd_ratchet "$@" ;;
-    rule) cmd_rule "$@" ;;
-    probe) cmd_probe "$@" ;;
-    notify) cmd_notify "$@" ;;
     version|--version|-V) echo "keel $KEEL_CLI_VERSION" ;;
     help|--help|-h) usage ;;
     *) echo "unknown command: $cmd" >&2; echo >&2; usage >&2; exit 2 ;;

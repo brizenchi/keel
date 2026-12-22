@@ -2,7 +2,7 @@
 
 # keel
 
-**给任意 Git 仓库装上一套工程规范：纯 CLI + Git + GitHub 原生能力，一条命令安装，按项目取舍，升级时保留你的修改。**
+**1 个根目录 `keel.yml` + 内置 Presets + 6 个极简命令 — 纯 GitHub 原生代码可靠与通知可靠治理工具。**
 
 [![CI](https://github.com/brizenchi/keel/actions/workflows/ci.yml/badge.svg)](https://github.com/brizenchi/keel/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/brizenchi/keel?sort=semver)](https://github.com/brizenchi/keel/releases)
@@ -12,35 +12,97 @@
 
 </div>
 
-keel 给仓库补齐整套高信噪比工程治理基础：成文规范、分层 AI 上下文、需求 Issue 表单、PR 契约机检、单一聚合 CI 门禁、逐条机械化检查与只减不增棘轮基线、密钥扫描、GitHub 分支规则、受控生产发版与回滚闭环，以及纯 GitHub Actions 驱动的拨测与飞书/Slack 分群告警。**零额外第三方 SaaS 平台**，全部基于 `keel` CLI + Git + GitHub 原生能力 + 通用 Webhook。
+keel 聚焦 **GitHub 层代码可靠与通知可靠**，100% 基于 `keel` CLI + Git + GitHub 原生能力（Issues / PR / Actions / Ruleset / Releases / Secrets）+ 通用 Webhook（飞书 / Slack / HTTP），**零额外第三方 SaaS 平台**。
 
-```console
-$ keel init
-? Components to install
-  ◉ docs            规范文档（docs/standards/、docs/ARCHITECTURE_MAP.md）
-  ◉ ci              CI 语言检查 + 工作流超时守卫（.github/workflows/keel.yml）
-  ◉ commit-lint     PR 标题必须符合 Conventional Commits
-  ◉ pr-contract     PR 正文必填章节与可选 Issue 关联机检
-  ◉ secrets         密钥扫描：gitleaks 配置 + CI 任务
-  ◉ ratchets        逐条机械化检查 + 只减不增技术债基线（CI + CLI）
-  ◉ hooks           本地提交钩子：密钥扫描 + 格式化（lefthook.yml）
-  ◯ release         受控发版：版本单调校验 + 生产后置验收 + 失败自动回滚与告警
-  ◯ probes          纯 GitHub Actions 拨测与第三方巡检 + 飞书/Slack 分群告警
-  …
-? Backend / web service rules: API design, databases, incident response (Y/n)
+## 1 个主配置文件（`keel.yml`）
+
+```yaml
+# yaml-language-server: $schema=.keel/schema.json
+version: 1
+presets: [go-backend, feishu-alerts]
+
+github:
+  repo: acme/service
+  branch: main
+  require_issue: false
+  aggregate_gate: true
+  skip_draft: true
+
+actions:
+  api-contract:
+    run: npm run test:contract
+    dir: web
+    paths: ["api/**", "web/**"]
+    timeout: 15
+
+architecture:
+  modules:
+    - path: internal/billing
+      owner: "@billing-team"
+      summary: "Invoices and ledger"
+  forbid:
+    - id: no-api-direct-db
+      from: "internal/api/**/*.go"
+      import: ["internal/db/**", "database/sql"]
+      reason: "API handlers must call domain services"
+
+rules:
+  api-client-sync:
+    type: co-change
+    when: ["api/openapi.yaml"]
+    require: ["web/src/api/**"]
+    reason: "Regenerate frontend client in the same PR"
+
+notify:
+  provider: feishu
+  on_main_fail: p0_prod
 ```
 
-生成的模板文件（规范文档、PR/Issue 模板、AGENTS.md、workflow 等）均为英文。
+配套生成的 `.keel/schema.json` 让 VS Code / Cursor / JetBrains 编辑 `keel.yml` 时自带字段补全与红线报错。
+
+## 6 个极简核心命令
+
+```bash
+# 1. 初始化（自动探测语言，或一行指定预设包）
+keel init --preset go-backend,feishu-alerts
+
+# 2. 改完 keel.yml 后同步生成所有 GitHub Actions、模块 AGENTS.md 与 Ruleset
+keel sync --github --dry-run      # 确认后去掉 --dry-run 写入 GitHub 分支保护
+
+# 3. 统一检查（schema 校验 + 架构边界 + 4 类约束规则 + 统一棘轮基线）
+keel check                        # --baseline 记录老债，--prune 只减不增收紧基线
+keel check --probes --dry-run     # 本地实测拨测并预览飞书/Slack 告警卡片
+
+# 4. 端到端自测通知通道（指数重试 + 飞书 code==0 严校 + 可选 HMAC 加签 + Fallback）
+keel notify-test --route p0_prod --dry-run
+
+# 5. 一眼看版本、预设、规则与自定义 Action 数、剩余历史债、以及 keel.yml 同步漂移
+keel status
+
+# 6. 三方合并升级（保留 keel.yml、.keel/baselines.txt 与所有项目自有文件）
+keel update
+```
+
+## 内置 Presets（90% 项目零手写规则）
+
+| 预设 | 内置能力 |
+| --- | --- |
+| `go-backend` | Go 检查 + 后端规范 + SQL 拼接/历史 migration 禁改 + 禁生产 `fmt.Print*` + 禁测试 `time.Sleep` |
+| `node-web` | Node/TS 检查 + 禁生产 `console.log` + 禁测试 `setTimeout` 轮询 |
+| `python-service` | Python 检查 + 后端规范 + SQL 拼接/历史 migration 禁改 + 禁生产 `print(` + 禁测试 `time.sleep` |
+| `strict-pr` | 开启 `issue-templates`、`pr-contract` 与 `github.require_issue: true` |
+| `feishu-alerts` | `notify.provider: feishu` + `main` 失败告警 + 5 个标准飞书分群槽位 + `heartbeat` |
+| `slack-alerts` | 同上，切换 `notify.provider: slack` |
+| `production-service` | 开启 `release`（后置健康验收 + 失败自动回滚）与 `probes`（定时拨测） |
+
+在 `keel.yml` 里可随时关闭单条预设规则：`rules: { logging-contract-go: { enabled: false } }`。
 
 ## 特点
 
-- **自己选，不强加**：20 个相互独立的组件（`release`、`probes` 默认关闭，随时 `keel enable` 开启）。不勾选就不生成，之后关掉会自动清理。
-- **文件归你**：生成的都是普通文件。`keel update` 会做三方合并，升级时保留你的修改。`PROJECT.md`、`ARCHITECTURE_MAP.md`、`CODEOWNERS`、`.keel/ratchet-baseline.txt`、`.keel/architecture.yml`、`.keel/architecture-baseline.txt`、`ops/probes.yml` 以及 `<dir>/AGENTS.md` 等项目自有文件不会被覆盖。
-- **可扩展 Custom Actions + 单门禁 CI**：通过 `keel action add` 随时挂载自定义内联命令或可复用 workflow（支持路径过滤、超时、必选/可选）并自动接入单一 `verify` 聚合门禁；Draft PR 自动跳过昂贵检查；`ci-guards` 自动拦截未设 `timeout-minutes` 的 PR 任务；`main` 分支 CI 失败自动发 P0 告警。
-- **可执行架构边界（Architecture-as-Code）**：`architecture` 组件通过 `.keel/architecture.yml` + `keel arch` 静态校验 Go / TS / Python 越界 import，支持棘轮基线做到老项目零痛点接入、只拦新增越界依赖。
-- **可扩展约束引擎**：`.keel/ratchets.yml` 支持 `pattern`（代码反模式）、`path-immutable`（历史 migration 禁改）、`co-change`（联动变更）和 `root-guard`（仓库根目录白名单）四类约束，用 `keel rule` 命令随时增删开关。
-- **可靠通知底座（不丢、不静默失败、不刷屏）**：`.github/workflows/notify.yml` 与 `keel notify test` 提供指数退避重试、飞书响应 JSON 严校（`code == 0` / `StatusCode == 0`）、可选飞书 HMAC-SHA256 加签与 `ALERT_WEBHOOK_FALLBACK` 备用通道兜底，统一贯通 `main` 失败告警、`release` 发版/回滚告警与 `probes` 定时拨测。
-- **支持 Go、Node / TypeScript、Python**，也支持包含多个模块的 monorepo。
+- **单门禁 CI + 可扩展 Actions**：默认 `verify` 聚合门禁（GitHub Ruleset 只需锁 1 个 check）、Draft PR 跳过、`ci-guards` 超时守卫、`main` 失败自动发 P0 告警；在 `keel.yml` 的 `actions:` 下写几行即可把任意命令或可复用 workflow 接入 `verify`。
+- **可执行架构边界 + 4 类约束引擎**：跨 Go / TS / JS / Python 静态 import 越界拦截，以及 `pattern`、`path-immutable`、`co-change`（PR 联动变更）、`root-guard`（根目录防污染白名单），统一使用单一 `.keel/baselines.txt` 单调基线。
+- **通知不丢、不静默失败、不刷屏**：`.github/workflows/notify.yml` 与 `keel notify-test` 提供指数退避重试、飞书响应 JSON `code == 0` / `StatusCode == 0` 严校、可选 HMAC-SHA256 加签与 `ALERT_WEBHOOK_FALLBACK` 兜底，贯通 CI 失败、发版回滚与定时拨测。
+- **完全向后兼容**：保留 v2 原有 `doctor` / `hooks` / `github` / `config` / `enable` / `disable` / `set` / `lint-commit` 兼容命令，以及老版本 `keel update` 三方合并升级路径。生成的模板文件均为英文。
 
 ## 安装
 
@@ -50,66 +112,19 @@ $ keel init
 curl -fsSL https://raw.githubusercontent.com/brizenchi/keel/main/install.sh | sh
 ```
 
-这会把 `keel` 这个脚本放到 `~/.local/bin/keel`。每个项目里也会有一份 `.keel/bin/keel`，
-团队成员不装全局命令也能直接用。
-
-## 快速开始
-
-```bash
-cd your-repo            # 工作区要干净（没有未提交的改动）
-keel init               # 勾选组件，回答几个问题
-git diff                # 检查生成了什么
-keel hooks              # 安装本地钩子（需要 lefthook、gitleaks）
-keel ratchet init       # （存量老仓库）将已有技术债写入基线，此后只拦新增违规
-keel github --dry-run   # 预览 GitHub 设置（默认仅锁 1 个 verify 检查）；确认后去掉 --dry-run 执行
-git add -A && git commit -m "chore: install keel"
-```
-
-## 日常使用
-
-| 要做的事 | 命令 |
-| --- | --- |
-| 查看安装了什么、有没有新版本、还缺什么 | `keel status` |
-| 检查本机工具 | `keel doctor` |
-| 开关组件 | `keel enable release probes` · `keel disable dependabot` |
-| 修改某个配置 | `keel set require_linked_issue=true alert_provider=feishu` |
-| 新增要检查的模块 | `keel add go_modules dir=services/api` |
-| 挂入 / 管理自定义 GitHub Action | `keel action add e2e --run 'npm run e2e' --paths 'web/**'` · `keel action list` |
-| 校验 / 新增可执行架构边界 | `keel arch add-rule api-no-db --from 'api/**' --forbid '*/db*' --message '...'` · `keel arch check` |
-| 管理多类型代码约束（`pattern` / `co-change` / `root-guard`） | `keel rule list` · `keel rule add ...` · `keel ratchet check` |
-| 端到端自测飞书/Slack 通知链路 | `keel notify test --route p0_prod --dry-run` |
-| 为子模块生成模块级 `AGENTS.md` | `keel module add services/api --owner @team --summary "API 服务"` |
-| 本地校验拨测配置并预览飞书/Slack 告警 | `keel probe run --dry-run` |
-| 交互式重新回答所有问题 | `keel config` |
-| 升级到最新版本 | `keel update` |
-| 检查提交信息 | `keel lint-commit -m "feat(api): add search"` |
-
-所有会改动模板托管文件的命令都要求工作区干净，执行完会列出改动的文件，每次调整都是一份可以 review 的 diff。
-
-## 自定义
-
-| 想要…… | 做法 |
-| --- | --- |
-| 调整任何生成的文件 | 直接改。`keel update` 会保留你的修改 |
-| 维护架构速查与模块级事实 | 编辑 `docs/ARCHITECTURE_MAP.md`（< 50 行）、`docs/standards/PROJECT.md`，并用 `keel module add <dir>` 沉淀模块不变量与踩坑记录 |
-| 追加项目自定义机械规则 | 在 `.keel/ratchets.yml` 末尾追加正则规则，执行 `keel ratchet check` |
-| 强制每个 PR 关联 Issue | `keel set require_linked_issue=true`（CI `pr-contract` 与 Claude Code `guard.sh` 同步生效） |
-| 切回旧版逐项 required-checks | `keel set ci_aggregate_gate=false` |
-| 启用受控发版与自动回滚 | `keel enable release`，在仓库配置 `POST_DEPLOY_HEALTH_URL` 及回滚/告警 Webhook Secret |
-| 启用纯 Actions 拨测与飞书分群告警 | `keel enable probes`，编辑 `ops/probes.yml`，本地运行 `keel probe run --dry-run` 验证 |
+这会把 `keel` 放到 `~/.local/bin/keel`。每个项目里也会有一份 `.keel/bin/keel`，团队成员不装全局命令也能直接用。
 
 ## 文档
 
 - [命令参考](docs/cli.md)
+- [配置与预设（`keel.yml`）](docs/configuration.md)
 - [组件说明](docs/components.md)
-- [配置项](docs/configuration.md)
 - [可复用 workflow](docs/workflows.md)
 - [从 dev-standards 1.x 迁移](docs/migration.md)
 
 ## 版本
 
-发布以 `vX.Y.Z` 标签标记，遵循语义化版本。生成的 workflow 引用 `@v2`（跟随最新 2.x 版本的分支），
-项目里实际安装的版本记录在 `.keel/answers.yml`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+发布以 `vX.Y.Z` 标签标记，遵循语义化版本。生成的 workflow 引用 `@v2`（跟随最新 2.x 版本的分支），变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 参与贡献
 

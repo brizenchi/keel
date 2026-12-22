@@ -1,18 +1,19 @@
-# Reusable: run mechanical per-rule checks against the monotonic ratchet baseline.
-# Fails on any new violation; never lets technical debt grow.
+# Reusable: extensible constraints engine enforced against the unified baseline.
+# Reads root keel.yml (merging active presets + custom rules) and .keel/baselines.txt.
+# Supports pattern, path-immutable, co-change, and root-guard constraints.
 name: ratchets
 
 on:
   workflow_call:
     inputs:
       config:
-        description: Path to ratchet rules configuration
+        description: Path to root keel configuration file
         type: string
-        default: ".keel/ratchets.yml"
+        default: "keel.yml"
       baseline:
-        description: Path to ratchet baseline file
+        description: Path to unified monotonic baseline file
         type: string
-        default: ".keel/ratchet-baseline.txt"
+        default: ".keel/baselines.txt"
       strict-prune:
         description: Fail when the baseline contains fixed entries that can be pruned
         type: boolean
@@ -30,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Run ratchet checks
+      - name: Run constraint checks
         env:
           CONFIG: ${{ inputs.config }}
           BASELINE: ${{ inputs.baseline }}
@@ -41,7 +42,7 @@ jobs:
             echo "skip: $CONFIG not found"
             exit 0
           fi
-          args=(--config "$CONFIG" --baseline "$BASELINE")
+          args=(--only "schema,rules" --config "$CONFIG" --baseline-file "$BASELINE")
           if [ "$STRICT_PRUNE" = "true" ]; then
             args+=(--strict-prune)
           fi
@@ -51,8 +52,8 @@ jobs:
             args+=(--base "HEAD~1")
           fi
           if [ -x .keel/bin/keel ]; then
-            bash .keel/bin/keel ratchet check "${args[@]}"
+            bash .keel/bin/keel check "${args[@]}"
           else
-            echo "::error::.keel/bin/keel not found; install keel or enable ratchets via keel enable ratchets"
+            echo "::error::.keel/bin/keel not found; initialize keel with keel init"
             exit 1
           fi
