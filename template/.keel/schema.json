@@ -296,7 +296,7 @@
     },
     "service": {
       "type": "object",
-      "description": "Optional vendor-agnostic service health, SLO, and observability contract (consumed by keel-stack and release post-deploy verification).",
+      "description": "Single source of truth for the service: health contract (`keel sync` generates keel-stack's health.yml from it), legacy PromQL SLO alerts, and release observability.",
       "additionalProperties": false,
       "properties": {
         "name": {
@@ -304,17 +304,198 @@
           "minLength": 1,
           "description": "Logical service name matching OTEL_SERVICE_NAME (defaults to repository/project name)."
         },
-        "health_path": {
+        "namespace": {
           "type": "string",
+          "description": "OpenTelemetry service.namespace (health.yml service.namespace)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["api", "worker", "cron"],
+          "default": "api",
+          "description": "api serves HTTP and is probed from outside; worker / cron have no HTTP port and must declare heartbeats."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["critical", "standard", "best-effort"],
+          "description": "Criticality: drives keel-stack's default objectives and alert route (keel-stack default: standard)."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["L0", "L1", "L2", "L3"],
+          "description": "Target keel-stack onboarding level (keel-stack default: L1). L3 needs deploy markers, e.g. Sentry releases registered by the keel release workflow."
+        },
+        "owner": { "type": "string", "description": "Owning team (used in alert text)." },
+        "runbook": { "type": "string", "pattern": "^https?://", "description": "Runbook URL attached to alerts." },
+        "alert_route": {
+          "type": "string",
+          "description": "keel-stack alert route override for this service (falls back to slo.alert_route when that is set explicitly; otherwise keel-stack picks one by tier)."
+        },
+        "base_url": {
+          "type": "string",
+          "pattern": "^https?://",
+          "description": "Public base URL of the service. Probe URLs are base_url + health_path / ready_path."
+        },
+        "health_path": {
+          "type": ["string", "null"],
           "pattern": "^/",
           "default": "/healthz",
-          "description": "Liveness probe HTTP path (must start with '/')."
+          "description": "Liveness probe HTTP path (must start with '/'); null or empty for none."
         },
         "ready_path": {
-          "type": "string",
+          "type": ["string", "null"],
           "pattern": "^/",
           "default": "/readyz",
-          "description": "Readiness probe HTTP path (must start with '/')."
+          "description": "Readiness probe HTTP path (must start with '/'); null or empty for none."
+        },
+        "probes": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Explicit probe URLs; override base_url + health_path / ready_path. Without either, release.health_url is used as the liveness probe of an api.",
+          "properties": {
+            "liveness": { "type": "string", "pattern": "^https?://" },
+            "readiness": { "type": "string", "pattern": "^https?://" }
+          }
+        },
+        "providers": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Which service covers each health capability (copied as-is into health.yml). A string is shorthand for {provider: <name>}. Credentials never go here.",
+          "properties": {
+            "errors": {
+              "oneOf": [
+                { "type": "string", "enum": ["sentry", "keel-stack", "none"] },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["provider"],
+                  "properties": {
+                    "provider": { "type": "string", "enum": ["sentry", "keel-stack", "none"] },
+                    "organization": { "type": "string", "description": "Sentry organization slug (default: SENTRY_ORG)." },
+                    "project": { "type": "string", "description": "Sentry project slug (default: service.name). Also used to register releases and to count new issues after a deploy." },
+                    "team": { "type": "string" },
+                    "tag_key": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]+$", "description": "Tag that tells services sharing one Sentry project apart." },
+                    "tag_value": { "type": "string", "description": "Value of tag_key for this service (default: service.name)." }
+                  }
+                }
+              ]
+            },
+            "uptime": {
+              "oneOf": [
+                { "type": "string", "enum": ["betterstack", "keel-stack", "none"] },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["provider"],
+                  "properties": {
+                    "provider": { "type": "string", "enum": ["betterstack", "keel-stack", "none"] },
+                    "check_frequency": { "type": "integer", "minimum": 30 }
+                  }
+                }
+              ]
+            },
+            "notify": {
+              "oneOf": [
+                { "type": "string", "enum": ["feishu", "slack", "pagerduty", "webhook", "none"] },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["provider"],
+                  "properties": {
+                    "provider": { "type": "string", "enum": ["feishu", "slack", "pagerduty", "webhook", "none"] },
+                    "route": { "type": "string" },
+                    "relay_url": { "type": "string", "pattern": "^https?://" }
+                  }
+                }
+              ]
+            },
+            "heartbeat": {
+              "oneOf": [
+                { "type": "string", "enum": ["betterstack", "keel-stack", "none"] },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["provider"],
+                  "properties": { "provider": { "type": "string", "enum": ["betterstack", "keel-stack", "none"] } }
+                }
+              ]
+            },
+            "deploy_markers": {
+              "oneOf": [
+                { "type": "string", "enum": ["sentry", "keel-stack", "none"] },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["provider"],
+                  "properties": { "provider": { "type": "string", "enum": ["sentry", "keel-stack", "none"] } }
+                }
+              ]
+            }
+          }
+        },
+        "objectives": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Long-window health objectives (health.yml slo, OpenSLO style). Leave out to accept keel-stack's tier defaults. Unrelated to the short-window PromQL alert thresholds in slo.",
+          "properties": {
+            "time_window": { "type": "string", "pattern": "^[0-9]+(d|w)$", "description": "Rolling window, e.g. 30d." },
+            "availability": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Share of successful probes, e.g. 0.999." },
+            "errors": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Share of requests that are not 5xx, e.g. 0.999." },
+            "latency": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "target": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Share of requests at or under `seconds`, e.g. 0.99." },
+                "seconds": { "type": "number", "exclusiveMinimum": 0, "description": "Threshold in seconds; must be a histogram bucket boundary (0.25, 0.5, 1, 2.5, 5)." }
+              }
+            }
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "description": "What the service needs, measured from its own side.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "enum": ["database", "cache", "queue", "external-api", "service"] },
+              "critical": { "type": "boolean" },
+              "target": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+              "probe": { "type": "string", "pattern": "^(https?|tcp)://" }
+            }
+          }
+        },
+        "heartbeats": {
+          "type": "array",
+          "description": "Scheduled or background work that must keep completing within max_age.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "max_age"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "max_age": { "type": "string", "pattern": "^[0-9]+(s|m|h|d|w)$" }
+            }
+          }
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Diagnostic signals the service emits (keel-stack L3); never used to compute health.",
+          "properties": {
+            "traces": { "type": "boolean" },
+            "logs": { "type": "boolean" },
+            "deploy_markers": { "type": "boolean" }
+          }
+        },
+        "health_file": {
+          "oneOf": [
+            { "type": "string", "pattern": "^[^/].*\\.ya?ml$" },
+            { "type": "boolean", "const": false }
+          ],
+          "default": "ops/health.yml",
+          "description": "Where `keel sync` writes the generated keel-stack health.yml (relative path), or false to not generate it."
         },
         "slo": {
           "type": "object",
