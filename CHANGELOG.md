@@ -31,8 +31,8 @@ reusable-workflow inputs are the public API.
   variables override, `POST_DEPLOY_SENTRY_GATE=false` skips it) and checks the Sentry
   credentials before deploying.
 - Optional `keel-stack plan --fail-on drift` CI check: `service.keel_stack.plan_in_ci`
-  (default `false`) renders `.github/workflows/keel-stack-plan.yml`; `keel init` asks
-  for it (`keel_stack_plan`).
+  (default `false`) renders `.github/workflows/keel-stack-plan.yml`, which installs
+  keel-stack `v0.4.0` (`service.keel_stack.ref`); `keel init` asks for it (`keel_stack_plan`).
 
 ### Changed
 
@@ -42,6 +42,9 @@ reusable-workflow inputs are the public API.
   deploy marker it needs for level L3. The `SENTRY_PROJECT` secret is used only when
   keel.yml declares no Sentry errors provider. `SENTRY_URL` defaults to
   `https://sentry.io`, and `SENTRY_ORG` may be a repository variable.
+- Sentry releases are named `<service.name>@<version>` (`billing-api@1.4.0` for tag
+  `v1.4.0`; was: the tag). The deploy webhook payload carries it as `sentry_release`, so
+  the application can report the same release to Sentry.
 - With a `service` block in `keel.yml`, `keel sync` now also writes `ops/health.yml`
   (set `service.health_file: false` to opt out). `service.health_path` / `ready_path`
   accept `null` for "no probe".
