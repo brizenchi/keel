@@ -24,7 +24,7 @@ diff; enabling it regenerates them.
 | `editorconfig` | `.editorconfig` | on | |
 | `gitignore` | `.gitignore` | on | Only written when the project has none. |
 | `ai` | `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/*` | on | Root `AGENTS.md` plus per-module `<path>/AGENTS.md` scaffolded from `architecture.modules` via `keel sync`. |
-| `release` | `.github/workflows/release.yml` | off | Enable via `production-service` preset or `components:`. Controlled `workflow_dispatch` release with monotonic semver, HTTP + optional PromQL post-deploy verify, automatic rollback + P0 alerts, and optional Grafana annotations / Sentry-GlitchTip release tracking. |
+| `release` | `.github/workflows/release.yml` | off | Enable via `production-service` preset or `components:`. Controlled `workflow_dispatch` release with monotonic semver, post-deploy verify (health endpoints + new Sentry issues in managed mode, optional PromQL), automatic rollback + P0 alerts, Sentry / GlitchTip release registration in the health.yml project, and optional Grafana annotations. |
 | `probes` | `.github/workflows/probes.yml` | off | Enable via `production-service` preset or `components:`. Acts as an external Dead-Man's-Switch when paired with `keel-stack`, or lightweight external synthetic monitoring standalone (`probes:` in `keel.yml`). |
 
 Always generated: root **`keel.yml`** (project-owned), **`.keel/schema.json`**

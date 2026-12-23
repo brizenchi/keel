@@ -95,7 +95,7 @@ keel update
 | `strict-pr` | 开启 `issue-templates`、`pr-contract` 与 `github.require_issue: true` |
 | `feishu-alerts` | `notify.provider: feishu` + `main` 失败告警 + 5 个标准飞书分群槽位 + `heartbeat` |
 | `slack-alerts` | 同上，切换 `notify.provider: slack` |
-| `production-service` | 开启 `release`（后置健康/PromQL 验收 + 失败自动回滚）与 `probes`（定时拨测 / Dead-Man's-Switch） |
+| `production-service` | 开启 `release`（发版后检查健康接口与 Sentry 新错误 + 失败自动回滚）与 `probes`（定时拨测 / Dead-Man's-Switch） |
 
 在 `keel.yml` 里可随时关闭单条预设规则：`rules: { logging-contract-go: { enabled: false } }`。
 
@@ -108,11 +108,30 @@ keel update
 
 ## `keel` 与 `keel-stack` 双仓职责边界
 
-`keel` 只管理 **GitHub 层代码质量、发版门禁与可观测接入契约**，绝不包含 Grafana / VictoriaMetrics / Tempo / Loki / GlitchTip / OTel Collector 等服务端部署模板，也不触碰生产服务器运维（这些全部归属独立的运行态可观测底座 `keel-stack`）。两仓通过 3 项标准、vendor-agnostic、默认可选的契约握手：
+`keel` 管 **GitHub 层的代码质量与发版治理**；独立仓库 `keel-stack` 管 **服务健康**，用托管服务（Sentry、Better Stack、飞书），通过 `keel-stack plan` / `apply` / `verify` 让这些服务和声明保持一致。keel 不碰生产服务器。
 
-1. **契约 A（代码 → 底座）**：`docker-service` 与 `observability` 预设静态约束 Dockerfile（`HEALTHCHECK` + 非 root `USER`）、低基数 Metrics、`/healthz` + `/readyz` 以及标准环境变量 `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` / `SENTRY_DSN`；在 `keel.yml` 开启 `service.observability.export_alert_rules: true` 后，`keel sync` 自动导出 `ops/keel-alert-rules.yml` 供 `keel-stack` 直接挂载。
-2. **契约 B（发版 → 底座）**：发版成功后，`release.yml` 可选推送 Grafana 上线竖线 Annotation（`GRAFANA_URL`/`GRAFANA_API_TOKEN`）及上报 GlitchTip/Sentry Release（`SENTRY_*`），未配 Secret 自动跳过。
-3. **契约 C（底座 → 发版）**：`post-deploy-verify.yml` 支持在 `/healthz` / `/readyz` 之外可选查询 Prometheus/VictoriaMetrics PromQL 指标（`promql-url` + `promql-query`），超阈值自动判定验收失败并触发回滚与 P0 告警。
+`keel.yml` 是描述一个服务的唯一地方：
+
+1. **health.yml（keel → keel-stack）**：`keel.yml` 里有 `service` 段时，`keel sync` 自动生成 keel-stack 的健康声明（默认 `ops/health.yml`，文件头标明“由 keel 生成，勿手改”）；文件与 `keel.yml` 不一致时 `keel check` 会失败。
+2. **发版后检查（托管模式）**：发版流程先检查健康 / 就绪接口，再在 N 分钟内（默认 10 分钟）统计这次发版在 Sentry 里新出现的错误（默认超过 0 个即失败）；失败就自动回滚并发 P0 告警。不需要自建 Prometheus。
+3. **发版标记**：发版时在 Sentry 登记 release，项目与 health.yml 里写的一致，keel-stack 据此判断是否达到 L3。
+4. **漂移检查（可选，默认关）**：`service.keel_stack.plan_in_ci: true` 后，CI 会运行 `keel-stack plan --fail-on drift`。keel-stack 是私有仓库，这一步需要配置有读取权限的 `KEEL_STACK_TOKEN`；其余功能不需要访问 keel-stack。
+
+```yaml
+service:
+  name: billing-api
+  kind: api                    # api | worker | cron
+  tier: critical
+  level: L3
+  base_url: https://billing.example.com   # 探针：/healthz、/readyz
+  providers:
+    errors: { provider: sentry, project: billing-api }
+    uptime: betterstack
+    notify: { provider: feishu, route: p0_prod }
+    deploy_markers: sentry
+```
+
+全部字段、生成出的文件和需要配置的 GitHub Secrets 见 [docs/service-health.md](docs/service-health.md)。原来的自建方式仍可选用：`service.slo` + `observability.export_alert_rules` 导出 Prometheus 告警规则到 `ops/keel-alert-rules.yml`、Grafana 上线标注（`GRAFANA_*`）、以及发版后的 PromQL 检查（`observability.verify_promql`、`PROMQL_URL`）。
 
 `probes` 组件在接入 `keel-stack` 时作为外部 **Dead-Man's-Switch（死手开关，监控观测底座自身是否失联）**，未部署 `keel-stack` 时作为轻量外网探活保底。
 
@@ -132,6 +151,7 @@ curl -fsSL https://raw.githubusercontent.com/brizenchi/keel/main/install.sh | sh
 - [配置与预设（`keel.yml`）](docs/configuration.md)
 - [组件说明](docs/components.md)
 - [可复用 workflow](docs/workflows.md)
+- [服务健康（`health.yml`、发版后检查、keel-stack）](docs/service-health.md)
 - [从 dev-standards 1.x 迁移](docs/migration.md)
 
 ## 版本
