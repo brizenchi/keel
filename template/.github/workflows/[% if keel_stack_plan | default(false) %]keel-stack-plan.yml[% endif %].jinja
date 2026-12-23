@@ -5,8 +5,13 @@
 # run `keel-stack apply` to fix drift. Turn it off with
 # service.keel_stack.plan_in_ci: false in keel.yml, then `keel sync`.
 #
+# PREREQUISITE: keel-stack (brizenchi/keel-stack) is a private repository. This job
+# can only install it with KEEL_STACK_TOKEN, a token that has read access to that
+# repository; without one the "Install keel-stack" step fails. Leave plan_in_ci off
+# if you have no such access.
+#
 # Repository Secrets (only those of the providers you use; credentials never go in files):
-#   KEEL_STACK_TOKEN            read access to brizenchi/keel-stack while that repository is private
+#   KEEL_STACK_TOKEN            required: token with read access to brizenchi/keel-stack (private)
 #   SENTRY_AUTH_TOKEN           Sentry token (project:read, org:read)
 #   SENTRY_ORG / SENTRY_URL / SENTRY_TEAM
 #   BETTERSTACK_API_TOKEN       Better Stack Uptime API token
@@ -56,11 +61,15 @@ jobs:
           KEEL_STACK_REF: "[[ keel_stack_ref ]]"
           KEEL_STACK_TOKEN: ${{ secrets.KEEL_STACK_TOKEN }}
         run: |
-          url=https://github.com/brizenchi/keel-stack.git
-          if [ -n "$KEEL_STACK_TOKEN" ]; then
-            url="https://x-access-token:${KEEL_STACK_TOKEN}@github.com/brizenchi/keel-stack.git"
+          if [ -z "$KEEL_STACK_TOKEN" ]; then
+            echo "::error::KEEL_STACK_TOKEN is not set. keel-stack is a private repository: add a token with read access to brizenchi/keel-stack as the KEEL_STACK_TOKEN secret, or set service.keel_stack.plan_in_ci: false in keel.yml."
+            exit 1
           fi
-          git clone --quiet --depth 1 --branch "$KEEL_STACK_REF" "$url" "$RUNNER_TEMP/keel-stack"
+          url="https://x-access-token:${KEEL_STACK_TOKEN}@github.com/brizenchi/keel-stack.git"
+          if ! git clone --quiet --depth 1 --branch "$KEEL_STACK_REF" "$url" "$RUNNER_TEMP/keel-stack"; then
+            echo "::error::Could not clone brizenchi/keel-stack at $KEEL_STACK_REF. Check that KEEL_STACK_TOKEN has read access to that private repository and that the tag exists."
+            exit 1
+          fi
           git -C "$RUNNER_TEMP/keel-stack" log -1 --format='keel-stack %h (%s)'
       - name: keel-stack plan --fail-on drift
         env:

@@ -807,6 +807,14 @@ import sys, yaml
 steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["plan"]["steps"]
 print(next(s["run"] for s in steps if s.get("name") == "keel-stack plan --fail-on drift"))
 PY
+python3 - "$ks" > "$work/install-step.sh" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["plan"]["steps"]
+print(next(s["run"] for s in steps if s.get("name") == "Install keel-stack"))
+PY
+check "install step stops with a clear error without KEEL_STACK_TOKEN (keel-stack is private)" \
+  "out=\$(RUNNER_TEMP='$work' KEEL_STACK_REF=v0.4.0 KEEL_STACK_TOKEN= bash -e '$work/install-step.sh' 2>&1); [ \$? -ne 0 ] && grep -q 'KEEL_STACK_TOKEN is not set' <<<\"\$out\""
+check "generated workflow states the private-repository prerequisite" "grep -q 'PREREQUISITE: keel-stack (brizenchi/keel-stack) is a private repository' '$ks'"
 run_plan() { (cd "$d" && env RUNNER_TEMP="$plan_dir" CONFIG=stack.yml SERVICE=keel-stack-plan HEALTH_FILE=ops/health.yml "$@" bash -e "$work/plan-step.sh" >/dev/null 2>&1); }
 check "plan step fails with a clear error when stack.yml is missing" "! run_plan"
 printf 'version: 1\nname: acme\n' > "$d/stack.yml"

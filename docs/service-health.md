@@ -192,13 +192,19 @@ service:
     config: stack.yml       # keel-stack's stack.yml in this repository
 ```
 
+> **Prerequisite: access to keel-stack.** keel-stack (`brizenchi/keel-stack`) is a
+> private repository. The CI job installs it with a `KEEL_STACK_TOKEN` secret, a
+> token with read access to that repository; without it the job fails at the
+> install step. If you cannot get such a token, leave `plan_in_ci` off. Generating
+> health.yml and the post-deploy check do not need keel-stack.
+
 `keel sync` then adds `.github/workflows/keel-stack-plan.yml` (and removes it
 again when `plan_in_ci` is false). It runs on pull requests and pushes that touch
 `keel.yml`, health.yml or `stack.yml`, weekly (to catch edits made in the
 providers' web UIs), and on demand. It fails when `apply` has pending changes or
 a provider could not be read, so give it the secrets of the providers you use
 (`SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `BETTERSTACK_API_TOKEN`, the Feishu route
-webhooks) and `KEEL_STACK_TOKEN` while the keel-stack repository is private. Pull
+webhooks) as well as `KEEL_STACK_TOKEN`. Pull
 requests from forks skip it, because they get no secrets.
 
 New projects can switch it on at install time:
