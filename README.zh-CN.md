@@ -115,7 +115,7 @@ keel update
 1. **health.yml（keel → keel-stack）**：`keel.yml` 里有 `service` 段时，`keel sync` 自动生成 keel-stack 的健康声明（默认 `ops/health.yml`，文件头标明“由 keel 生成，勿手改”）；文件与 `keel.yml` 不一致时 `keel check` 会失败。
 2. **发版后检查（托管模式）**：发版流程先检查健康 / 就绪接口，再在 N 分钟内（默认 10 分钟）统计这次发版在 Sentry 里新出现的错误（默认超过 0 个即失败）；失败就自动回滚并发 P0 告警。不需要自建 Prometheus。
 3. **发版标记**：发版时在 Sentry 登记 release，项目与 health.yml 里写的一致，keel-stack 据此判断是否达到 L3。
-4. **漂移检查（可选，默认关）**：`service.keel_stack.plan_in_ci: true` 后，CI 会运行 `keel-stack plan --fail-on drift`。
+4. **漂移检查（可选，默认关）**：`service.keel_stack.plan_in_ci: true` 后，CI 会运行 `keel-stack plan --fail-on drift`。keel-stack 是私有仓库，这一步需要配置有读取权限的 `KEEL_STACK_TOKEN`；其余功能不需要访问 keel-stack。
 
 ```yaml
 service:

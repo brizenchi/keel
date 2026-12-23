@@ -145,7 +145,9 @@ touches production servers.
 3. **Deploy markers**: the release is registered in Sentry in the project health.yml
    names, which keel-stack checks for level L3.
 4. **Drift check (optional)**: `service.keel_stack.plan_in_ci: true` adds a CI job
-   running `keel-stack plan --fail-on drift`.
+   running `keel-stack plan --fail-on drift`. keel-stack is a private repository, so
+   this job needs a `KEEL_STACK_TOKEN` secret with read access to it; everything
+   else here works without keel-stack access.
 
 ```yaml
 service:
