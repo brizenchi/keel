@@ -39,7 +39,7 @@ Requirements: `uv`, `git`, `python3`, [`actionlint`](https://github.com/rhysd/ac
 [`shellcheck`](https://www.shellcheck.net/).
 
 ```bash
-uv run --no-project --with pyyaml -- bash tests/run.sh   # same command CI runs
+uv run --no-project --with pyyaml --with jsonschema -- bash tests/run.sh   # same command CI runs
 ```
 
 The self-test checks these requirements first and stops with a list of
