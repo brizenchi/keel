@@ -317,8 +317,8 @@ keel_stack_plan:
 
 keel_stack_ref:
   type: str
-  help: "keel-stack git tag or branch the CI check installs (pin a release tag that ships health schema 1.1)"
-  default: main
+  help: "keel-stack git tag or branch the CI check installs (default v0.4.0, the first release with health schema 1.1)"
+  default: v0.4.0
   when: "[[ keel_stack_plan ]]"
 
 keel_stack_config:

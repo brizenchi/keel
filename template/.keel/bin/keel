@@ -379,7 +379,7 @@ SERVICE_KEYS = {
     "health_path", "ready_path", "probes", "alert_route", "providers", "objectives",
     "dependencies", "heartbeats", "context", "health_file", "slo", "observability", "keel_stack",
 }
-KEEL_STACK_DEFAULTS = {"plan_in_ci": False, "ref": "main", "config": "stack.yml"}
+KEEL_STACK_DEFAULTS = {"plan_in_ci": False, "ref": "v0.4.0", "config": "stack.yml"}
 HEALTH_KINDS = ("api", "worker", "cron")
 HEALTH_TIERS = ("critical", "standard", "best-effort")
 HEALTH_LEVELS = ("L0", "L1", "L2", "L3")

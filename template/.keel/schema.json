@@ -501,8 +501,8 @@
             },
             "ref": {
               "type": "string",
-              "default": "main",
-              "description": "keel-stack git tag or branch to install in CI (pin a release tag)."
+              "default": "v0.4.0",
+              "description": "keel-stack git tag or branch to install in CI (default v0.4.0)."
             },
             "config": {
               "type": "string",

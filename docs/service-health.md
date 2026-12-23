@@ -188,7 +188,7 @@ service:
   name: billing-api
   keel_stack:
     plan_in_ci: true        # default false
-    ref: v0.4.0             # keel-stack tag or branch to install (default main; pin a tag)
+    ref: v0.4.0             # keel-stack tag or branch to install (default v0.4.0)
     config: stack.yml       # keel-stack's stack.yml in this repository
 ```
 

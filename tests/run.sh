@@ -781,10 +781,10 @@ check "cron service with heartbeats generates a valid health.yml without probes"
 # ---------------------------------------------------------------- keel-stack plan in CI (opt-in at keel init, switch in keel.yml)
 echo "== keel-stack plan --fail-on drift in CI"
 d=$(new_repo keel-stack-plan)
-(cd "$d" && keel init --defaults -- --data keel_stack_plan=true --data keel_stack_ref=v0.4.0 >/dev/null)
+(cd "$d" && keel init --defaults -- --data keel_stack_plan=true >/dev/null)
 ks="$d/.github/workflows/keel-stack-plan.yml"
 check "keel init with keel_stack_plan=true adds keel-stack-plan.yml" "[ -f '$ks' ]"
-check "keel.yml carries the switch (service.keel_stack.plan_in_ci: true, ref)" "python3 -c 'import yaml,sys; k=yaml.safe_load(open(sys.argv[1]))[\"service\"][\"keel_stack\"]; assert k==dict(plan_in_ci=True, ref=\"v0.4.0\", config=\"stack.yml\"), k' '$d/keel.yml'"
+check "keel.yml carries the switch (plan_in_ci: true, keel-stack pinned to v0.4.0 by default)" "python3 -c 'import yaml,sys; k=yaml.safe_load(open(sys.argv[1]))[\"service\"][\"keel_stack\"]; assert k==dict(plan_in_ci=True, ref=\"v0.4.0\", config=\"stack.yml\"), k' '$d/keel.yml'"
 check "keel init also generates ops/health.yml for the service" "validate_health '$d/ops/health.yml' && grep -q 'name: keel-stack-plan' '$d/ops/health.yml'"
 check "keel.yml from init passes .keel/schema.json" "validate_keel_schema '$d'"
 check "the CI step runs keel-stack plan --fail-on drift for this service" "grep -q 'plan --config \"\$CONFIG\" --service \"\$SERVICE\" --fail-on drift' '$ks' && grep -q 'SERVICE: \"keel-stack-plan\"' '$ks' && grep -q 'KEEL_STACK_REF: \"v0.4.0\"' '$ks'"
@@ -813,6 +813,16 @@ printf 'version: 1\nname: acme\n' > "$d/stack.yml"
 check "plan step passes when keel-stack reports no drift" "run_plan && [ \"\$(cat '$plan_dir/args')\" = 'plan --config stack.yml --service keel-stack-plan --fail-on drift' ]"
 check "plan step fails when keel-stack reports drift" "! run_plan FAKE_DRIFT=1"
 rm -f "$d/stack.yml"
+
+# A keel.yml switch without ref also pins keel-stack v0.4.0
+python3 - "$d/keel.yml" <<'PY'
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1])); del cfg["service"]["keel_stack"]["ref"]
+open(sys.argv[1], "w").write(yaml.safe_dump(cfg, sort_keys=False))
+PY
+(cd "$d" && keel sync >/dev/null)
+check "keel_stack without ref installs keel-stack v0.4.0" "grep -q 'KEEL_STACK_REF: \"v0.4.0\"' '$ks'"
+commit_all "$d"
 
 # Switch it off in keel.yml
 sed -i.bak 's/plan_in_ci: true/plan_in_ci: false/' "$d/keel.yml" && rm "$d/keel.yml.bak"

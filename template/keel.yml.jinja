@@ -151,7 +151,7 @@ service:
   health_file: [[ keel_stack_health_file | default('ops/health.yml') ]]
   keel_stack:
     plan_in_ci: true                # CI runs keel-stack plan --fail-on drift (.github/workflows/keel-stack-plan.yml)
-    ref: [[ keel_stack_ref | default('main') ]]
+    ref: [[ keel_stack_ref | default('v0.4.0') ]]
     config: [[ keel_stack_config | default('stack.yml') ]]
 [%- else %]
 # Optional: the service itself. keel.yml is the single source of truth:
@@ -195,7 +195,7 @@ service:
 #     verify_max_value: 0.05
 #   keel_stack:
 #     plan_in_ci: false           # true -> CI runs keel-stack plan --fail-on drift
-#     ref: main                   # keel-stack tag or branch to install
+#     ref: v0.4.0                 # keel-stack tag or branch to install
 #     config: stack.yml           # keel-stack's stack.yml in this repository
 [%- endif %]
 
