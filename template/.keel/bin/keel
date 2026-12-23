@@ -7,7 +7,7 @@ set -euo pipefail
 # Compatible with bash 3.2 (macOS /bin/bash): empty arrays are expanded as
 # ${a[@]+"${a[@]}"} because "${a[@]}" fails under `set -u` there.
 
-KEEL_CLI_VERSION="2.2.0"
+KEEL_CLI_VERSION="2.3.0"
 export KEEL_CLI_VERSION  # read by the Python engine (health.yml generated_by.version)
 KEEL_SOURCE=${KEEL_SOURCE:-gh:brizenchi/keel}
 KEEL_COPIER_SPEC=${KEEL_COPIER_SPEC:-copier>=9.4,<10}

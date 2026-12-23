@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/brizenchi/keel/main/install.sh | sh
 #
 # Env:
-#   KEEL_VERSION      release to install, e.g. v2.2.0 (default: the latest release)
+#   KEEL_VERSION      release to install, e.g. v2.3.0 (default: the latest release)
 #   KEEL_INSTALL_DIR  target directory (default: ~/.local/bin)
 #   KEEL_REF          install from a branch or commit instead of a release
 #                     (development only: no checksum is available)

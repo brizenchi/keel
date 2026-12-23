@@ -7,6 +7,8 @@ reusable-workflow inputs are the public API.
 
 ## [Unreleased]
 
+## [2.3.0] — 2026-12-23
+
 ### Added
 
 - `keel.yml` is the single description of a service; `keel sync` generates keel-stack's
@@ -186,7 +188,8 @@ Released as **dev-standards**.
 - Reusable workflows: `pr-title`, `secrets`, `go`, `node`, `python`.
 - `install.sh` one-command installer.
 
-[Unreleased]: https://github.com/brizenchi/keel/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/brizenchi/keel/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/brizenchi/keel/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/brizenchi/keel/compare/v2.1.2...v2.2.0
 [2.1.2]: https://github.com/brizenchi/keel/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/brizenchi/keel/compare/v2.1.0...v2.1.1
