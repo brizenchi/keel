@@ -525,7 +525,7 @@
             "sentry_release": {
               "type": "boolean",
               "default": false,
-              "description": "Report release to GlitchTip/Sentry when SENTRY_* secrets are set."
+              "description": "Report release to GlitchTip/Sentry when SENTRY_* secrets are set; also sets health.yml context.deploy_markers."
             },
             "verify_promql": {
               "type": "string",
@@ -537,6 +537,23 @@
               "minimum": 0,
               "default": 0.05,
               "description": "Maximum allowed sample value for verify_promql before triggering automatic rollback."
+            },
+            "verify_sentry": {
+              "type": "boolean",
+              "description": "Post-deploy Sentry new-issue gate (managed mode). Default: true when providers.errors is sentry."
+            },
+            "verify_sentry_minutes": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 30,
+              "default": 10,
+              "description": "Minutes to watch a release for new Sentry issues after deployment (0 checks once)."
+            },
+            "verify_sentry_max_new_issues": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "description": "New unresolved Sentry issues first seen in the release that are tolerated before rollback."
             }
           }
         }

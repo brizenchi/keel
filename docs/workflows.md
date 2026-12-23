@@ -86,13 +86,25 @@ Skips gracefully when no webhook secret is configured.
 
 | Job | Inputs | Secrets |
 | --- | --- | --- |
-| `verify` | `health-url` (`""`), `ready-url` (`""`), `expect-status` (`"200"`), `expect-body` (`""`), `max-latency-ms` (`5000`), `timeout-seconds` (`10`), `retries` (`3`), `retry-interval-seconds` (`5`), `promql-url` (`""`), `promql-query` (`""`), `promql-max-value` (`0.05`), `promql-wait-seconds` (`0`), `smoke-cmd` (`""`), `require-check` (`false`) | `promql_token` |
+| `verify` | `health-url` (`""`), `ready-url` (`""`), `expect-status` (`"200"`), `expect-body` (`""`), `max-latency-ms` (`5000`), `timeout-seconds` (`10`), `retries` (`3`), `retry-interval-seconds` (`5`), `sentry-project` (`""`), `sentry-release` (`""`), `sentry-org` (`""`), `sentry-url` (`https://sentry.io`), `sentry-environment` (`""`), `sentry-tag-key` (`""`), `sentry-tag-value` (`""`), `sentry-window-minutes` (`10`), `sentry-max-new-issues` (`0`), `sentry-poll-seconds` (`60`), `promql-url` (`""`), `promql-query` (`""`), `promql-max-value` (`0.05`), `promql-wait-seconds` (`0`), `smoke-cmd` (`""`), `require-check` (`false`) | `sentry_auth_token`, `sentry_org`, `sentry_url`, `promql_token` |
 
-Runs zero-dependency Python3 HTTP liveness/readiness probes (`/healthz`, `/readyz`),
-an optional Prometheus/VictoriaMetrics PromQL SLO gate (`GET /api/v1/query`, treating
-0 samples on cold services as 0 and failing if any finite sample exceeds
-`promql-max-value`), and/or a custom smoke command. Used by `.github/workflows/release.yml`
-to verify production before promoting a release or automatically rolling back on failure.
+Each check runs only when it is configured, in this order:
+
+1. **HTTP probes**: zero-dependency Python3 liveness/readiness checks (`/healthz`, `/readyz`).
+2. **PromQL gate** (optional, self-hosted keel-stack): `GET /api/v1/query`, treating
+   0 samples on cold services as 0 and failing if any finite sample exceeds `promql-max-value`.
+3. **Sentry new-issue gate** (managed mode, when `sentry-project` and `sentry-release`
+   are set): watches the release for `sentry-window-minutes` (0 to 30; 0 checks once),
+   polling every `sentry-poll-seconds`, and fails as soon as more than
+   `sentry-max-new-issues` unresolved issues were first seen in the release
+   (`is:unresolved firstRelease:"<release>"`, plus `environment:` and
+   `<tag-key>:"<tag-value>"` when given). Fails when the token is rejected or Sentry
+   could not be read at all during the window. The token needs `event:read`.
+4. **Smoke command**.
+
+Used by `.github/workflows/release.yml` to verify production before promoting a
+release; a failure rolls back and sends a P0 alert. Managed mode needs no
+Prometheus: health endpoints plus Sentry. See [service-health.md](service-health.md#post-deploy-check-managed-mode).
 
 ## `secrets.yml`
 

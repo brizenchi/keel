@@ -671,6 +671,31 @@ def render_health_doc(cfg: dict[str, object], svc_name: str) -> dict[str, object
     return {"version": 1, "generated_by": generated_by, "service": out}
 
 
+def sentry_settings(cfg: dict[str, object], svc_name: str) -> dict[str, object]:
+    """Sentry identity shared by health.yml, release registration and the post-deploy gate.
+
+    Mirrors keel-stack: providers.errors.project defaults to the service name and
+    tag_value to the service name, so keel registers releases in the project keel-stack checks.
+    """
+    svc = cfg.get("service") if isinstance(cfg.get("service"), dict) else {}
+    provs = svc.get("providers") if isinstance(svc.get("providers"), dict) else {}
+    errors = provs.get("errors")
+    spec = errors if isinstance(errors, dict) else {"provider": errors}
+    uses = spec.get("provider") == "sentry"
+    obs = svc.get("observability") if isinstance(svc.get("observability"), dict) else {}
+    tag_key = str(spec.get("tag_key") or "") if uses else ""
+    return {
+        "uses_sentry": uses,
+        "project": str(spec.get("project") or svc_name) if uses else "",
+        "org": str(spec.get("organization") or "") if uses else "",
+        "tag_key": tag_key,
+        "tag_value": str(spec.get("tag_value") or svc_name) if tag_key else "",
+        "verify": bool(obs.get("verify_sentry", uses)) and uses,
+        "verify_minutes": str(obs.get("verify_sentry_minutes", 10)),
+        "verify_max_new_issues": str(obs.get("verify_sentry_max_new_issues", 0)),
+    }
+
+
 def render_health_yaml(doc: dict[str, object]) -> str:
     return HEALTH_HEADER + yaml.safe_dump(doc, sort_keys=False, allow_unicode=False)
 
@@ -969,11 +994,27 @@ def validate_keel_yml(cfg: dict[str, object], path: str = "keel.yml") -> list[st
                 if not isinstance(obs, dict):
                     errs.append(f"{path}: 'service.observability' must be a mapping")
                 else:
-                    allowed_obs = {"export_alert_rules", "grafana_annotations", "sentry_release", "verify_promql", "verify_max_value"}
+                    allowed_obs = {
+                        "export_alert_rules", "grafana_annotations", "sentry_release", "verify_promql", "verify_max_value",
+                        "verify_sentry", "verify_sentry_minutes", "verify_sentry_max_new_issues",
+                    }
                     for k in obs.keys():
                         if k not in allowed_obs:
                             errs.append(f"{path}: unknown key 'service.observability.{k}'")
-                    for bk in ("export_alert_rules", "grafana_annotations", "sentry_release"):
+                    if "verify_sentry_minutes" in obs:
+                        v = obs["verify_sentry_minutes"]
+                        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 30:
+                            errs.append(f"{path}: 'service.observability.verify_sentry_minutes' must be a number from 0 to 30")
+                    if "verify_sentry_max_new_issues" in obs:
+                        v = obs["verify_sentry_max_new_issues"]
+                        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                            errs.append(f"{path}: 'service.observability.verify_sentry_max_new_issues' must be a non-negative integer")
+                    if obs.get("verify_sentry") is True:
+                        errs_spec = (svc.get("providers") or {}).get("errors") if isinstance(svc.get("providers"), dict) else None
+                        prov = errs_spec.get("provider") if isinstance(errs_spec, dict) else errs_spec
+                        if prov != "sentry":
+                            errs.append(f"{path}: 'service.observability.verify_sentry' needs service.providers.errors to be sentry")
+                    for bk in ("export_alert_rules", "grafana_annotations", "sentry_release", "verify_sentry"):
                         if bk in obs and not isinstance(obs[bk], bool):
                             errs.append(f"{path}: 'service.observability.{bk}' must be a boolean")
                     if "verify_promql" in obs and not isinstance(obs["verify_promql"], str):
@@ -1194,8 +1235,19 @@ def resolve_effective(cfg: dict[str, object]) -> dict[str, object]:
         },
     }
 
+    health_doc = render_health_doc(cfg, svc_name)
+    health_probes = health_doc["service"].get("probes") or {}
+    sentry = sentry_settings(cfg, svc_name)
     if "release" in comps:
-        answers["release_health_url"] = str(rel_cfg.get("health_url") or "")
+        answers["release_health_url"] = str(rel_cfg.get("health_url") or health_probes.get("liveness") or "")
+        answers["release_ready_url"] = str(health_probes.get("readiness") or "")
+        answers["sentry_project"] = sentry["project"]
+        answers["sentry_org"] = sentry["org"]
+        answers["sentry_tag_key"] = sentry["tag_key"]
+        answers["sentry_tag_value"] = sentry["tag_value"]
+        answers["release_verify_sentry"] = sentry["verify"]
+        answers["release_sentry_minutes"] = sentry["verify_minutes"]
+        answers["release_sentry_max_new_issues"] = sentry["verify_max_new_issues"]
         answers["release_expect_status"] = str(rel_cfg.get("expect_status") if rel_cfg.get("expect_status") is not None else "200")
         answers["release_expect_body"] = str(rel_cfg.get("expect_body") or "")
         answers["release_smoke_cmd"] = str(rel_cfg.get("smoke_cmd") or "")
@@ -1211,7 +1263,7 @@ def resolve_effective(cfg: dict[str, object]) -> dict[str, object]:
         "service": service_resolved,
         "health": {
             "file": health_file_setting(svc_raw) if "service" in cfg and isinstance(cfg.get("service"), dict) else "",
-            "doc": render_health_doc(cfg, svc_name),
+            "doc": health_doc,
         },
         "architecture": {
             "exclude": list(arch_cfg.get("exclude") or []),
@@ -2213,6 +2265,8 @@ if mode == "status-info":
                 check_keys.extend([
                     "release_health_url", "release_expect_status", "release_expect_body", "release_smoke_cmd",
                     "service_name", "release_verify_promql", "release_verify_max_value",
+                    "release_ready_url", "sentry_project", "sentry_org", "sentry_tag_key", "sentry_tag_value",
+                    "release_verify_sentry", "release_sentry_minutes", "release_sentry_max_new_issues",
                 ])
             for k in check_keys:
                 if want.get(k) != ans.get(k):

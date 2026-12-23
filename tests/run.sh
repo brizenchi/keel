@@ -178,7 +178,7 @@ check "ARCHITECTURE_MAP.md is under 50 lines" "[ \"\$(wc -l < '$d/docs/ARCHITECT
 check "release.yml calls post-deploy-verify@v2 and notify@v2" \
   "grep -q 'post-deploy-verify.yml@v2' '$d/.github/workflows/release.yml' && grep -q 'notify.yml@v2' '$d/.github/workflows/release.yml' && grep -q 'cancel-in-progress: false' '$d/.github/workflows/release.yml'"
 check "release.yml includes Grafana annotation and Sentry/GlitchTip release hooks" \
-  "grep -q 'Push Grafana deployment annotation' '$d/.github/workflows/release.yml' && grep -q 'Report GlitchTip / Sentry release' '$d/.github/workflows/release.yml'"
+  "grep -q 'Push Grafana deployment annotation' '$d/.github/workflows/release.yml' && grep -q 'Register Sentry / GlitchTip release' '$d/.github/workflows/release.yml'"
 check "probes.yml calls keel check --probes" "grep -q 'keel check' '$d/.github/workflows/probes.yml' && grep -q 'keel.yml' '$d/.github/workflows/probes.yml'"
 lint_output "$d"
 commit_all "$d"
@@ -604,6 +604,7 @@ check "keel sync exports ops/keel-alert-rules.yml" "[ -f '$d/ops/keel-alert-rule
 check "exported alert rules contain valid Prometheus SLO rules" \
   "python3 -c 'import yaml, sys; d=yaml.safe_load(open(sys.argv[1])); names=[r[\"alert\"] for r in d[\"groups\"][0][\"rules\"]]; assert names==[\"KeelServiceHighErrorRate\",\"KeelServiceHighLatencyP95\"]; assert \"> 0.25\" in d[\"groups\"][0][\"rules\"][1][\"expr\"]; assert d[\"groups\"][0][\"rules\"][0][\"labels\"][\"service\"]==\"billing-api\"' '$d/ops/keel-alert-rules.yml'"
 check "keel sync wires verify_promql into release.yml" "grep -q 'billing-api' '$d/.github/workflows/release.yml'"
+check "without a Sentry errors provider, release.yml keeps the legacy SENTRY_PROJECT secret and no gate" "grep -q 'SENTRY_PROJECT: \${{ secrets.SENTRY_PROJECT }}' '$d/.github/workflows/release.yml' && ! grep -q 'sentry-project:' '$d/.github/workflows/release.yml'"
 lint_output "$d"
 commit_all "$d"
 sed -i.bak 's/export_alert_rules: true/export_alert_rules: false/' "$d/keel.yml" && rm "$d/keel.yml.bak"
@@ -676,7 +677,7 @@ heartbeats:
   - { name: nightly-invoice-run, max_age: 26h }
 context: { traces: true, logs: true, deploy_markers: true }
 slo: { p95_ms: 250, error_rate: 0.02 }
-observability: { sentry_release: true }
+observability: { sentry_release: true, verify_sentry_minutes: 15, verify_sentry_max_new_issues: 1 }
 '
 check "full service block passes .keel/schema.json" "validate_keel_schema '$d'"
 check "keel check fails while health.yml is stale (keel.yml changed, no keel sync)" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
@@ -699,6 +700,22 @@ assert s['dependencies'][0]['probe'] == 'tcp://postgres.internal:5432'
 assert 'alert_route' not in s and 'p95_ms' not in str(s)
 PY"
 check "keel check passes once health.yml is in sync" "(cd '$d' && keel check --only schema >/dev/null 2>&1)"
+rel="$d/.github/workflows/release.yml"
+cp "$rel" "$work/release-sentry.yml"
+check "release.yml registers the Sentry release in the health.yml project (providers.errors.project)" "grep -q 'SENTRY_PROJECT: \"billing\"' '$rel'"
+check "release.yml registers the Sentry release in the deploy job, before verify" "python3 -c 'import yaml,sys; j=yaml.safe_load(open(sys.argv[1]))[\"jobs\"]; assert any(s.get(\"name\")==\"Register Sentry / GlitchTip release\" for s in j[\"deploy\"][\"steps\"]); assert not any(s.get(\"name\",\"\").startswith(\"Report GlitchTip\") for s in j[\"promote\"][\"steps\"])' '$rel'"
+check "release.yml enables the Sentry new-issue gate (managed mode) from keel.yml" "python3 - '$rel' <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+w = doc['jobs']['verify']['with']
+assert \"'billing'\" in w['sentry-project'], w
+assert w['sentry-release'] == '\${{ needs.plan.outputs.sentry_release }}'
+assert w['sentry-tag-key'] == 'server_name' and w['sentry-tag-value'] == 'billing-api', w
+assert \"'15'\" in w['sentry-window-minutes'] and \"'1'\" in w['sentry-max-new-issues'], w
+assert 'https://billing.example.com/readyz' in w['ready-url'], w
+assert 'sentry_auth_token' in doc['jobs']['verify']['secrets']
+assert any(s.get('name') == 'Check Sentry new-issue gate prerequisites' for s in doc['jobs']['plan']['steps'])
+PY"
 lint_output "$d"
 commit_all "$d"
 echo "level: L0" >> "$d/ops/health.yml"
@@ -747,7 +764,9 @@ for bad_svc in \
   '{name: x, objectives: {availability: 99.9}}' \
   '{name: x, heartbeats: [{name: nightly}]}' \
   '{name: x, dependencies: [{name: db, kind: mainframe}]}' \
-  '{name: x, health_file: /etc/health.yml}'; do
+  '{name: x, health_file: /etc/health.yml}' \
+  '{name: x, observability: {verify_sentry: true}}' \
+  '{name: x, providers: {errors: sentry}, observability: {verify_sentry_minutes: 45}}'; do
   cp "$d/keel.yml" "$work/keel.yml.saved"
   set_service "$d" "$bad_svc"
   check "keel check rejects service $bad_svc" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
@@ -811,10 +830,30 @@ srv_port_file="$work/srv.port"
 python3 - "$srv_port_file" <<'PY' &
 import base64, hashlib, hmac, http.server, json, socketserver, sys, urllib.parse
 flaky_calls = {"count": 0}
+sentry_queries: list = []
+sentry_releases: list = []
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path in ("/healthz", "/readyz"):
+        if parsed.path == "/api/0/projects/acme/billing/issues/":
+            if self.headers.get("Authorization") != "Bearer sentry-token":
+                self.send_response(401); self.end_headers(); self.wfile.write(b'{"detail":"Invalid token"}'); return
+            q = urllib.parse.parse_qs(parsed.query).get("query", [""])[0]
+            sentry_queries.append(q)
+            if 'firstRelease:"v9.9.9"' in q:
+                self.send_response(400); self.end_headers(); self.wfile.write(b'{"detail":"Release does not exist"}'); return
+            issues = []
+            if 'firstRelease:"v1.0.1"' in q and "is:unresolved" in q:
+                issues = [{"title": "TypeError: x is undefined", "permalink": "https://sentry.example/1"},
+                          {"title": "KeyError: plan", "permalink": "https://sentry.example/2"}]
+            if "server_name:" in q and 'server_name:"billing-api"' not in q:
+                issues = []
+            body = json.dumps(issues).encode()
+            self.send_response(200); self.send_header("X-Hits", str(len(issues))); self.end_headers(); self.wfile.write(body)
+        elif parsed.path == "/_sentry/last":
+            self.send_response(200); self.end_headers()
+            self.wfile.write(json.dumps({"queries": sentry_queries, "releases": sentry_releases}).encode())
+        elif parsed.path in ("/healthz", "/readyz"):
             self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
         elif parsed.path == "/api/v1/query":
             q = urllib.parse.parse_qs(parsed.query).get("query", [""])[0]
@@ -841,6 +880,12 @@ class H(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
         data = json.loads(raw) if raw.strip() else {}
+        if self.path == "/api/0/organizations/acme/releases/":
+            ok = self.headers.get("Authorization") == "Bearer sentry-token"
+            if ok:
+                sentry_releases.append(data)
+            self.send_response(201 if ok else 401); self.end_headers(); self.wfile.write(raw.encode() if ok else b"{}")
+            return
         if self.path == "/feishu-signed":
             ts = str(data.get("timestamp", ""))
             sig = str(data.get("sign", ""))
@@ -890,6 +935,42 @@ check "post-deploy-verify PromQL sends Bearer token when configured" \
   "PROMQL_URL='http://127.0.0.1:$srv_port/api/v1/query' PROMQL_QUERY='auth_check' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 PROMQL_TOKEN='secret-prom-token' TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
 check "post-deploy-verify PromQL fails without required Bearer token" \
   "! PROMQL_URL='http://127.0.0.1:$srv_port/api/v1/query' PROMQL_QUERY='auth_check' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
+
+# Managed mode: Sentry new-issue gate (Sentry API mocked locally)
+sentry_script="$work/sentry_gate.py"
+extract_workflow_python "$repo/.github/workflows/post-deploy-verify.yml" "Sentry new-issue gate" > "$sentry_script"
+sentry_gate() { # sentry_gate <release> <max-new> [extra env...]
+  local rel=$1 max=$2; shift 2
+  env SENTRY_URL="http://127.0.0.1:$srv_port" SENTRY_ORG=acme SENTRY_PROJECT=billing SENTRY_RELEASE="$rel" \
+    SENTRY_MAX_NEW_ISSUES="$max" SENTRY_WINDOW_MINUTES=0 SENTRY_POLL_SECONDS=1 SENTRY_AUTH_TOKEN=sentry-token \
+    TIMEOUT_SECONDS=5 "$@" python3 "$sentry_script" >/dev/null 2>&1
+}
+check "Sentry gate passes when the release added no new issues" "sentry_gate v1.0.0 0"
+check "Sentry gate fails (-> rollback) when new issues exceed the threshold" "! sentry_gate v1.0.1 0"
+check "Sentry gate passes when new issues are within the threshold" "sentry_gate v1.0.1 2"
+check "Sentry gate filters by tag when several services share a project" "sentry_gate v1.0.1 0 SENTRY_TAG_KEY=server_name SENTRY_TAG_VALUE=worker && ! sentry_gate v1.0.1 0 SENTRY_TAG_KEY=server_name SENTRY_TAG_VALUE=billing-api"
+check "Sentry gate fails on a rejected token" "! sentry_gate v1.0.0 0 SENTRY_AUTH_TOKEN=wrong"
+check "Sentry gate fails when Sentry cannot be read during the window" "! sentry_gate v9.9.9 0"
+check "Sentry gate queries unresolved issues first seen in the release" \
+  "curl -s 'http://127.0.0.1:$srv_port/_sentry/last' | python3 -c 'import json,sys; q=json.load(sys.stdin)[\"queries\"]; assert any(x.startswith(\"is:unresolved firstRelease:\\\"v1.0.1\\\"\") for x in q), q'"
+check "Sentry gate watches for the configured window before passing" \
+  "start=\$(date +%s); sentry_gate v1.0.0 0 SENTRY_WINDOW_MINUTES=0.05 && [ \$((\$(date +%s) - start)) -ge 2 ]"
+
+# The plan job names the Sentry release <service>@<version> (no leading v)
+semver_script="$work/semver.py"
+extract_workflow_python "$work/release-sentry.yml" "Compute and verify monotonic version" > "$semver_script"
+semver_repo="$work/semver-repo"; mkdir -p "$semver_repo"
+(cd "$semver_repo" && git init -q && gitc commit -q --allow-empty -m init && git tag v1.3.2)
+check "plan job names the Sentry release <service>@<version>" \
+  "(cd '$semver_repo' && : > out && GITHUB_OUTPUT=out KIND=minor DRY_RUN=true SERVICE_NAME=billing-api python3 '$semver_script' >/dev/null && grep -qx 'sentry_release=billing-api@1.4.0' out && grep -qx 'version=v1.4.0' out)"
+check "release.yml passes the Sentry release name to registration, the gate and the deploy webhook" \
+  "[ \$(grep -c 'needs.plan.outputs.sentry_release' '$work/release-sentry.yml') -ge 3 ] && grep -q 'SERVICE_NAME: \"billing-api\"' '$work/release-sentry.yml'"
+
+# Release registration uses the keel.yml project (same as health.yml) and reaches the mocked Sentry
+register_script="$work/sentry_register.py"
+extract_workflow_python "$work/release-sentry.yml" "Register Sentry / GlitchTip release" > "$register_script"
+check "release registers the Sentry release in the health.yml project" \
+  "SENTRY_URL='http://127.0.0.1:$srv_port' SENTRY_ORG=acme SENTRY_PROJECT=billing SENTRY_AUTH_TOKEN=sentry-token SENTRY_RELEASE=billing-api@1.0.0 REPO=acme/billing-api FULL_SHA=abc123 python3 '$register_script' >/dev/null && curl -s 'http://127.0.0.1:$srv_port/_sentry/last' | python3 -c 'import json,sys; r=json.load(sys.stdin)[\"releases\"][-1]; assert r[\"projects\"]==[\"billing\"] and r[\"version\"]==\"billing-api@1.0.0\" and r[\"dateReleased\"], r'"
 
 d=$(new_repo probetest)
 (cd "$d" && keel init --preset feishu-alerts,production-service >/dev/null); commit_all "$d"

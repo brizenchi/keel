@@ -128,3 +128,52 @@ Existing `service` blocks (`name`, `health_path`, `ready_path`, `slo`,
 `observability`) stay valid and keep working. With a `service` block present,
 `keel sync` now also writes `ops/health.yml`; set `health_file: false` if you do
 not use keel-stack.
+
+## Post-deploy check (managed mode)
+
+With `service.providers.errors` set to `sentry`, the release workflow
+(`release` component) checks a deploy with the health endpoints and Sentry; no
+Prometheus is needed:
+
+1. **Health**: `release.health_url` (else the liveness probe above) and the
+   readiness probe (`base_url` + `ready_path`) must answer with the expected status.
+2. **New errors**: the Sentry release `<service.name>@<version>` (for tag `v1.4.0`
+   of `billing-api`: `billing-api@1.4.0`) is watched in
+   Sentry for `verify_sentry_minutes` (default 10). More than
+   `verify_sentry_max_new_issues` (default 0) unresolved issues first seen in that
+   release fails the check, which rolls back (`ROLLBACK_WEBHOOK_URL`) and sends a
+   P0 alert.
+
+```yaml
+service:
+  name: billing-api
+  base_url: https://billing.example.com
+  providers:
+    errors: { provider: sentry, project: billing-api }   # tag_key / tag_value for a shared project
+  observability:
+    verify_sentry: true               # default: true when providers.errors is sentry
+    verify_sentry_minutes: 10         # 0-30; 0 checks once
+    verify_sentry_max_new_issues: 0
+```
+
+| GitHub setting | Kind | Needed for |
+| --- | --- | --- |
+| `SENTRY_AUTH_TOKEN` | secret | Registering releases (`project:releases`) and the gate (`event:read`) |
+| `SENTRY_ORG` | variable or secret | Unless `providers.errors.organization` is set |
+| `SENTRY_URL` | variable or secret | Self-hosted Sentry / GlitchTip (default `https://sentry.io`) |
+| `POST_DEPLOY_SENTRY_MINUTES`, `POST_DEPLOY_SENTRY_MAX_NEW_ISSUES` | variable | Override the keel.yml values without a commit |
+| `POST_DEPLOY_SENTRY_GATE=false` | variable | Skip the gate, e.g. during a Sentry outage |
+
+- The plan job checks `SENTRY_AUTH_TOKEN` and the organization **before**
+  deploying, so a missing credential stops the release instead of rolling it back.
+- The application must report the same release name to Sentry: set the SDK's
+  `release` (or `SENTRY_RELEASE`) to `<service.name>@<version>`, e.g.
+  `billing-api@1.4.0`. The deploy webhook payload carries it as `sentry_release`
+  (next to `version`, the git tag `v1.4.0`).
+- keel registers the release in the deploy job, in the project health.yml names
+  (`providers.errors.project`, default `service.name`). That is the deploy marker
+  keel-stack looks for at level L3. The legacy `SENTRY_PROJECT` secret is used only
+  when keel.yml declares no Sentry errors provider; if both are set and differ,
+  keel.yml wins and the run prints a warning.
+- The self-hosted PromQL gate (`observability.verify_promql`, `PROMQL_URL`) is still
+  available and can run alongside.
