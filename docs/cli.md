@@ -24,6 +24,9 @@ GitHub `owner/name` from `origin` and root languages (`go.mod`, `package.json`,
 | `--defaults` | Use defaults (plus detected root languages when no extra `--data` is given) |
 | `-- ARGS` | Extra Copier arguments, e.g. `--data 'languages=["go"]'` |
 
+To add the optional `keel-stack plan --fail-on drift` CI check to a new project, run
+`keel init -- --data keel_stack_plan=true` (see [service-health.md](service-health.md#drift-check-in-ci-keel-stack-plan---fail-on-drift-optional-off-by-default)).
+
 ### `keel sync [--github] [--dry-run] [--solo] [--approvals N] [--no-admin-bypass] [--repo owner/name]`
 
 Validates root `keel.yml` against the schema, expands active `presets`, updates

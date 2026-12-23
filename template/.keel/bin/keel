@@ -377,8 +377,9 @@ def load_yaml_file(path: str) -> dict[str, object]:
 SERVICE_KEYS = {
     "name", "namespace", "kind", "tier", "level", "owner", "runbook", "base_url",
     "health_path", "ready_path", "probes", "alert_route", "providers", "objectives",
-    "dependencies", "heartbeats", "context", "health_file", "slo", "observability",
+    "dependencies", "heartbeats", "context", "health_file", "slo", "observability", "keel_stack",
 }
+KEEL_STACK_DEFAULTS = {"plan_in_ci": False, "ref": "v0.4.0", "config": "stack.yml"}
 HEALTH_KINDS = ("api", "worker", "cron")
 HEALTH_TIERS = ("critical", "standard", "best-effort")
 HEALTH_LEVELS = ("L0", "L1", "L2", "L3")
@@ -575,6 +576,21 @@ def validate_service_health(cfg: dict[str, object], svc: dict[str, object], path
                         errs.append(f"{q}.{k}' is unknown (allowed: name, max_age)")
     if svc.get("kind") in ("worker", "cron") and not (isinstance(hbs, list) and hbs):
         errs.append(f"{p}.kind' is {svc['kind']!r}: declare at least one entry in service.heartbeats (it has no HTTP port to probe)")
+
+    ks = svc.get("keel_stack")
+    if ks is not None:
+        if not isinstance(ks, dict):
+            errs.append(f"{p}.keel_stack' must be a mapping")
+        else:
+            for k, v in ks.items():
+                if k not in KEEL_STACK_DEFAULTS:
+                    errs.append(f"{p}.keel_stack.{k}' is unknown (allowed: {', '.join(KEEL_STACK_DEFAULTS)})")
+                elif k == "plan_in_ci" and not isinstance(v, bool):
+                    errs.append(f"{p}.keel_stack.plan_in_ci' must be a boolean")
+                elif k == "ref" and not (isinstance(v, str) and re.match(r"^[A-Za-z0-9._/-]+$", v)):
+                    errs.append(f"{p}.keel_stack.ref' must be a git tag or branch name (got {v!r})")
+                elif k == "config" and not (isinstance(v, str) and v and not v.startswith("/") and ".." not in v.split("/") and re.match(r"^[A-Za-z0-9._/-]+$", v)):
+                    errs.append(f"{p}.keel_stack.config' must be a relative path to stack.yml (got {v!r})")
 
     ctx = svc.get("context")
     if ctx is not None:
@@ -1238,6 +1254,14 @@ def resolve_effective(cfg: dict[str, object]) -> dict[str, object]:
     health_doc = render_health_doc(cfg, svc_name)
     health_probes = health_doc["service"].get("probes") or {}
     sentry = sentry_settings(cfg, svc_name)
+    ks_raw = svc_raw.get("keel_stack") if isinstance(svc_raw.get("keel_stack"), dict) else {}
+    ks = {k: ks_raw.get(k, v) for k, v in KEEL_STACK_DEFAULTS.items()}
+    answers["keel_stack_plan"] = bool(ks["plan_in_ci"])
+    if ks["plan_in_ci"]:
+        answers["keel_stack_ref"] = str(ks["ref"])
+        answers["keel_stack_config"] = str(ks["config"])
+        answers["keel_stack_service"] = svc_name
+        answers["keel_stack_health_file"] = health_file_setting(svc_raw)
     if "release" in comps:
         answers["release_health_url"] = str(rel_cfg.get("health_url") or health_probes.get("liveness") or "")
         answers["release_ready_url"] = str(health_probes.get("readiness") or "")
@@ -2251,8 +2275,10 @@ if mode == "status-info":
             check_keys = [
                 "presets", "components", "backend", "languages", "custom_actions",
                 "require_linked_issue", "ci_mode", "ci_aggregate_gate", "ci_skip_draft",
-                "alert_provider", "notify_on_main_fail", "notify_on_main_fail_secret",
+                "alert_provider", "notify_on_main_fail", "notify_on_main_fail_secret", "keel_stack_plan",
             ]
+            if want.get("keel_stack_plan"):
+                check_keys.extend(["keel_stack_ref", "keel_stack_config", "keel_stack_service", "keel_stack_health_file"])
             if "github_repo" in want: check_keys.append("github_repo")
             if "default_branch" in want: check_keys.append("default_branch")
             if want["ci_mode"] == "reusable": check_keys.append("ci_caller_job")
@@ -2562,6 +2588,8 @@ cmd_init() {
   copier copy ${vcs[@]+"${vcs[@]}"} ${defaults[@]+"${defaults[@]}"} ${data_args[@]+"${data_args[@]}"} ${args[@]+"${args[@]}"} "$KEEL_SOURCE" . || rc=$?
   [ -n "$tmp_data" ] && rm -f "$tmp_data"
   [ "$rc" -eq 0 ] || exit "$rc"
+  # Files generated from keel.yml rather than by Copier (e.g. health.yml when keel.yml has a service block).
+  if [ -f "$CONFIG" ]; then keel_engine sync-modules "$CONFIG" false >/dev/null; fi
   after_change
 }
 

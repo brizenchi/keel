@@ -489,6 +489,28 @@
             "deploy_markers": { "type": "boolean" }
           }
         },
+        "keel_stack": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional CI check that hosted providers match this service's health.yml (keel-stack plan --fail-on drift).",
+          "properties": {
+            "plan_in_ci": {
+              "type": "boolean",
+              "default": false,
+              "description": "true -> `keel sync` adds .github/workflows/keel-stack-plan.yml running keel-stack plan --fail-on drift."
+            },
+            "ref": {
+              "type": "string",
+              "default": "v0.4.0",
+              "description": "keel-stack git tag or branch to install in CI (default v0.4.0)."
+            },
+            "config": {
+              "type": "string",
+              "default": "stack.yml",
+              "description": "Path of keel-stack's stack.yml in this repository."
+            }
+          }
+        },
         "health_file": {
           "oneOf": [
             { "type": "string", "pattern": "^[^/].*\\.ya?ml$" },

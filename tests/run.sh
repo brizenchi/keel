@@ -202,6 +202,7 @@ check "auto-detect adds go-backend and node-web presets" "grep -q 'go-backend' '
 check "auto-detect generates go and node CI jobs" "grep -q '^  go-root:' '$d/.github/workflows/keel.yml' && grep -q '^  node-root:' '$d/.github/workflows/keel.yml'"
 check "required-checks locks only verify" "grep -qx 'verify' '$d/.keel/required-checks.txt' && [ \"\$(github_dry_run_checks '$d')\" = 1 ]"
 check "default-branch CI failure notification job present" "grep -q '^  notify-failure:' '$d/.github/workflows/keel.yml' && grep -q 'notify.yml@v2' '$d/.github/workflows/keel.yml'"
+check "keel-stack plan CI check is off by default" "[ ! -e '$d/.github/workflows/keel-stack-plan.yml' ] && [ ! -e '$d/ops/health.yml' ]"
 lint_output "$d"
 
 echo "== init: legacy per-check mode, minimal, backend=false, cionly, reusable"
@@ -776,6 +777,69 @@ set_service "$d" '{name: jobs, kind: cron, heartbeats: [{name: hourly-sync, max_
 (cd "$d" && keel sync >/dev/null)
 check "cron service with heartbeats generates a valid health.yml without probes" "validate_health '$d/ops/health.yml' && ! grep -q probes '$d/ops/health.yml'"
 (cd "$d" && git checkout -- . && git clean -fdq)
+
+# ---------------------------------------------------------------- keel-stack plan in CI (opt-in at keel init, switch in keel.yml)
+echo "== keel-stack plan --fail-on drift in CI"
+d=$(new_repo keel-stack-plan)
+(cd "$d" && keel init --defaults -- --data keel_stack_plan=true >/dev/null)
+ks="$d/.github/workflows/keel-stack-plan.yml"
+check "keel init with keel_stack_plan=true adds keel-stack-plan.yml" "[ -f '$ks' ]"
+check "keel.yml carries the switch (plan_in_ci: true, keel-stack pinned to v0.4.0 by default)" "python3 -c 'import yaml,sys; k=yaml.safe_load(open(sys.argv[1]))[\"service\"][\"keel_stack\"]; assert k==dict(plan_in_ci=True, ref=\"v0.4.0\", config=\"stack.yml\"), k' '$d/keel.yml'"
+check "keel init also generates ops/health.yml for the service" "validate_health '$d/ops/health.yml' && grep -q 'name: keel-stack-plan' '$d/ops/health.yml'"
+check "keel.yml from init passes .keel/schema.json" "validate_keel_schema '$d'"
+check "the CI step runs keel-stack plan --fail-on drift for this service" "grep -q 'plan --config \"\$CONFIG\" --service \"\$SERVICE\" --fail-on drift' '$ks' && grep -q 'SERVICE: \"keel-stack-plan\"' '$ks' && grep -q 'KEEL_STACK_REF: \"v0.4.0\"' '$ks'"
+lint_output "$d"
+out=$(cd "$d" && keel status)
+check "status is in sync right after init" "grep -q 'in sync with keel.yml' <<<\"\$out\""
+commit_all "$d"
+
+# The plan step with a stand-in keel-stack (no provider is contacted)
+plan_dir="$work/fake-runner"; mkdir -p "$plan_dir/keel-stack/bin"
+cat > "$plan_dir/keel-stack/bin/keel-stack" <<'SH'
+#!/usr/bin/env bash
+echo "$*" > "$RUNNER_TEMP/args"
+[ "${FAKE_DRIFT:-}" = 1 ] && { echo "~ 修改 drift"; exit 1; }
+exit 0
+SH
+chmod +x "$plan_dir/keel-stack/bin/keel-stack"
+python3 - "$ks" > "$work/plan-step.sh" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["plan"]["steps"]
+print(next(s["run"] for s in steps if s.get("name") == "keel-stack plan --fail-on drift"))
+PY
+python3 - "$ks" > "$work/install-step.sh" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["plan"]["steps"]
+print(next(s["run"] for s in steps if s.get("name") == "Install keel-stack"))
+PY
+check "install step stops with a clear error without KEEL_STACK_TOKEN (keel-stack is private)" \
+  "out=\$(RUNNER_TEMP='$work' KEEL_STACK_REF=v0.4.0 KEEL_STACK_TOKEN= bash -e '$work/install-step.sh' 2>&1); [ \$? -ne 0 ] && grep -q 'KEEL_STACK_TOKEN is not set' <<<\"\$out\""
+check "generated workflow states the private-repository prerequisite" "grep -q 'PREREQUISITE: keel-stack (brizenchi/keel-stack) is a private repository' '$ks'"
+run_plan() { (cd "$d" && env RUNNER_TEMP="$plan_dir" CONFIG=stack.yml SERVICE=keel-stack-plan HEALTH_FILE=ops/health.yml "$@" bash -e "$work/plan-step.sh" >/dev/null 2>&1); }
+check "plan step fails with a clear error when stack.yml is missing" "! run_plan"
+printf 'version: 1\nname: acme\n' > "$d/stack.yml"
+check "plan step passes when keel-stack reports no drift" "run_plan && [ \"\$(cat '$plan_dir/args')\" = 'plan --config stack.yml --service keel-stack-plan --fail-on drift' ]"
+check "plan step fails when keel-stack reports drift" "! run_plan FAKE_DRIFT=1"
+rm -f "$d/stack.yml"
+
+# A keel.yml switch without ref also pins keel-stack v0.4.0
+python3 - "$d/keel.yml" <<'PY'
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1])); del cfg["service"]["keel_stack"]["ref"]
+open(sys.argv[1], "w").write(yaml.safe_dump(cfg, sort_keys=False))
+PY
+(cd "$d" && keel sync >/dev/null)
+check "keel_stack without ref installs keel-stack v0.4.0" "grep -q 'KEEL_STACK_REF: \"v0.4.0\"' '$ks'"
+commit_all "$d"
+
+# Switch it off in keel.yml
+sed -i.bak 's/plan_in_ci: true/plan_in_ci: false/' "$d/keel.yml" && rm "$d/keel.yml.bak"
+(cd "$d" && keel sync >/dev/null)
+check "plan_in_ci: false removes keel-stack-plan.yml on keel sync" "[ ! -e '$ks' ] && [ -f '$d/ops/health.yml' ]"
+cp "$d/keel.yml" "$work/ks.saved"
+sed -i.bak 's/plan_in_ci: false/plan_in_ci: maybe/' "$d/keel.yml" && rm "$d/keel.yml.bak"
+check "keel check rejects an invalid keel_stack block" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
+cp "$work/ks.saved" "$d/keel.yml"
 
 # ---------------------------------------------------------------- pr-contract, guard.sh, ci-guards
 
