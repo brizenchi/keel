@@ -137,7 +137,8 @@ Prometheus is needed:
 
 1. **Health**: `release.health_url` (else the liveness probe above) and the
    readiness probe (`base_url` + `ready_path`) must answer with the expected status.
-2. **New errors**: the release (`v1.4.0`, the tag being released) is watched in
+2. **New errors**: the Sentry release `<service.name>@<version>` (for tag `v1.4.0`
+   of `billing-api`: `billing-api@1.4.0`) is watched in
    Sentry for `verify_sentry_minutes` (default 10). More than
    `verify_sentry_max_new_issues` (default 0) unresolved issues first seen in that
    release fails the check, which rolls back (`ROLLBACK_WEBHOOK_URL`) and sends a
@@ -166,8 +167,9 @@ service:
 - The plan job checks `SENTRY_AUTH_TOKEN` and the organization **before**
   deploying, so a missing credential stops the release instead of rolling it back.
 - The application must report the same release name to Sentry: set the SDK's
-  `release` (or `SENTRY_RELEASE`) to the version keel deploys. The deploy webhook
-  payload carries it as `version`.
+  `release` (or `SENTRY_RELEASE`) to `<service.name>@<version>`, e.g.
+  `billing-api@1.4.0`. The deploy webhook payload carries it as `sentry_release`
+  (next to `version`, the git tag `v1.4.0`).
 - keel registers the release in the deploy job, in the project health.yml names
   (`providers.errors.project`, default `service.name`). That is the deploy marker
   keel-stack looks for at level L3. The legacy `SENTRY_PROJECT` secret is used only

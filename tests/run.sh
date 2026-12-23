@@ -709,7 +709,7 @@ import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 w = doc['jobs']['verify']['with']
 assert \"'billing'\" in w['sentry-project'], w
-assert w['sentry-release'] == '\${{ needs.plan.outputs.version }}'
+assert w['sentry-release'] == '\${{ needs.plan.outputs.sentry_release }}'
 assert w['sentry-tag-key'] == 'server_name' and w['sentry-tag-value'] == 'billing-api', w
 assert \"'15'\" in w['sentry-window-minutes'] and \"'1'\" in w['sentry-max-new-issues'], w
 assert 'https://billing.example.com/readyz' in w['ready-url'], w
@@ -956,11 +956,21 @@ check "Sentry gate queries unresolved issues first seen in the release" \
 check "Sentry gate watches for the configured window before passing" \
   "start=\$(date +%s); sentry_gate v1.0.0 0 SENTRY_WINDOW_MINUTES=0.05 && [ \$((\$(date +%s) - start)) -ge 2 ]"
 
+# The plan job names the Sentry release <service>@<version> (no leading v)
+semver_script="$work/semver.py"
+extract_workflow_python "$work/release-sentry.yml" "Compute and verify monotonic version" > "$semver_script"
+semver_repo="$work/semver-repo"; mkdir -p "$semver_repo"
+(cd "$semver_repo" && git init -q && gitc commit -q --allow-empty -m init && git tag v1.3.2)
+check "plan job names the Sentry release <service>@<version>" \
+  "(cd '$semver_repo' && : > out && GITHUB_OUTPUT=out KIND=minor DRY_RUN=true SERVICE_NAME=billing-api python3 '$semver_script' >/dev/null && grep -qx 'sentry_release=billing-api@1.4.0' out && grep -qx 'version=v1.4.0' out)"
+check "release.yml passes the Sentry release name to registration, the gate and the deploy webhook" \
+  "[ \$(grep -c 'needs.plan.outputs.sentry_release' '$work/release-sentry.yml') -ge 3 ] && grep -q 'SERVICE_NAME: \"billing-api\"' '$work/release-sentry.yml'"
+
 # Release registration uses the keel.yml project (same as health.yml) and reaches the mocked Sentry
 register_script="$work/sentry_register.py"
 extract_workflow_python "$work/release-sentry.yml" "Register Sentry / GlitchTip release" > "$register_script"
 check "release registers the Sentry release in the health.yml project" \
-  "SENTRY_URL='http://127.0.0.1:$srv_port' SENTRY_ORG=acme SENTRY_PROJECT=billing SENTRY_AUTH_TOKEN=sentry-token VERSION=v1.0.0 REPO=acme/billing-api FULL_SHA=abc123 python3 '$register_script' >/dev/null && curl -s 'http://127.0.0.1:$srv_port/_sentry/last' | python3 -c 'import json,sys; r=json.load(sys.stdin)[\"releases\"][-1]; assert r[\"projects\"]==[\"billing\"] and r[\"version\"]==\"v1.0.0\" and r[\"dateReleased\"], r'"
+  "SENTRY_URL='http://127.0.0.1:$srv_port' SENTRY_ORG=acme SENTRY_PROJECT=billing SENTRY_AUTH_TOKEN=sentry-token SENTRY_RELEASE=billing-api@1.0.0 REPO=acme/billing-api FULL_SHA=abc123 python3 '$register_script' >/dev/null && curl -s 'http://127.0.0.1:$srv_port/_sentry/last' | python3 -c 'import json,sys; r=json.load(sys.stdin)[\"releases\"][-1]; assert r[\"projects\"]==[\"billing\"] and r[\"version\"]==\"billing-api@1.0.0\" and r[\"dateReleased\"], r'"
 
 d=$(new_repo probetest)
 (cd "$d" && keel init --preset feishu-alerts,production-service >/dev/null); commit_all "$d"

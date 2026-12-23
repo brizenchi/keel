@@ -72,6 +72,7 @@ jobs:
       version: ${{ steps.semver.outputs.version }}
       previous_version: ${{ steps.semver.outputs.previous_version }}
       is_prerelease: ${{ steps.semver.outputs.is_prerelease }}
+      sentry_release: ${{ steps.semver.outputs.sentry_release }}
       sha: ${{ steps.semver.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
@@ -82,6 +83,7 @@ jobs:
         id: semver
         env:
           KIND: ${{ inputs.kind }}
+          SERVICE_NAME: "[[ service_name | default(project_name) ]]"
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           python3 - <<'PY'
@@ -151,6 +153,8 @@ jobs:
               out.write(f"previous_version={prev_tag}\n")
               out.write(f"is_prerelease={'true' if cand[3] is not None else 'false'}\n")
               out.write(f"sha={sha}\n")
+              # Sentry release name: <service>@<version without the leading v>, e.g. billing-api@1.4.0.
+              out.write(f"sentry_release={os.environ['SERVICE_NAME']}@{cand_tag[1:]}\n")
           PY
 [%- if release_verify_sentry | default(false) %]
       # Fail before deploying, not after: a missing credential must not trigger a rollback.
@@ -187,6 +191,7 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           VERSION: ${{ needs.plan.outputs.version }}
+          SENTRY_RELEASE: ${{ needs.plan.outputs.sentry_release }}
           REF: ${{ inputs.ref }}
           SHA: ${{ needs.plan.outputs.sha }}
           REPO: ${{ github.repository }}
@@ -207,6 +212,7 @@ jobs:
               "event": "deploy",
               "repo": os.environ["REPO"],
               "version": os.environ["VERSION"],
+              "sentry_release": os.environ["SENTRY_RELEASE"],
               "ref": os.environ["REF"],
               "sha": os.environ["SHA"],
               "actor": os.environ["ACTOR"],
@@ -238,7 +244,7 @@ jobs:
           LEGACY_SENTRY_PROJECT: ""
 [%- endif %]
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          VERSION: ${{ needs.plan.outputs.version }}
+          SENTRY_RELEASE: ${{ needs.plan.outputs.sentry_release }}
           REPO: ${{ github.repository }}
         run: |
           if [ -z "$SENTRY_ORG" ] || [ -z "$SENTRY_PROJECT" ] || [ -z "$SENTRY_AUTH_TOKEN" ]; then
@@ -261,7 +267,7 @@ jobs:
           org = urllib.parse.quote(os.environ["SENTRY_ORG"].strip(), safe="")
           url = f"{base}/api/0/organizations/{org}/releases/"
           payload = {
-              "version": os.environ["VERSION"],
+              "version": os.environ["SENTRY_RELEASE"],
               "projects": [os.environ["SENTRY_PROJECT"].strip()],
               "refs": [{"repository": os.environ["REPO"], "commit": os.environ["FULL_SHA"]}],
               "dateReleased": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -299,7 +305,7 @@ jobs:
       promql-wait-seconds: ${{ fromJSON(vars.POST_DEPLOY_PROMQL_WAIT_SECONDS || '0') }}
 [%- if release_verify_sentry | default(false) %]
       sentry-project: ${{ vars.POST_DEPLOY_SENTRY_GATE != 'false' && '[[ sentry_project ]]' || '' }}
-      sentry-release: ${{ needs.plan.outputs.version }}
+      sentry-release: ${{ needs.plan.outputs.sentry_release }}
       sentry-org: ${{ '[[ sentry_org | default("") ]]' || vars.SENTRY_ORG }}
       sentry-url: ${{ vars.SENTRY_URL || 'https://sentry.io' }}
 [%- if sentry_tag_key | default('') %]
