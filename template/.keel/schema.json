@@ -2,10 +2,12 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/brizenchi/keel/main/template/.keel/schema.json",
   "title": "keel configuration (keel.yml)",
-  "description": "Single declarative configuration for GitHub code reliability, executable architecture boundaries, extensible constraints, controlled releases, synthetic probes, and reliable notifications.",
+  "description": "Single declarative configuration for keel, the code review layer: CI gates, PR contract, executable architecture boundaries, extensible constraints and the release (tag + GitHub Release) workflow.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version"],
+  "required": [
+    "version"
+  ],
   "properties": {
     "version": {
       "type": "integer",
@@ -23,9 +25,6 @@
           "node-web",
           "python-service",
           "strict-pr",
-          "feishu-alerts",
-          "slack-alerts",
-          "production-service",
           "docker-service",
           "observability"
         ]
@@ -63,7 +62,10 @@
         },
         "ci_mode": {
           "type": "string",
-          "enum": ["standalone", "reusable"],
+          "enum": [
+            "standalone",
+            "reusable"
+          ],
           "default": "standalone",
           "description": "standalone runs on PRs/pushes; reusable is called from your own workflow."
         },
@@ -78,7 +80,9 @@
         },
         "commit_scopes": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Suggested Conventional Commit scopes documented in GIT_WORKFLOW.md."
         }
       }
@@ -107,8 +111,7 @@
           "editorconfig",
           "gitignore",
           "ai",
-          "release",
-          "probes"
+          "release"
         ]
       }
     },
@@ -127,12 +130,26 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["dir"],
+            "required": [
+              "dir"
+            ],
             "properties": {
-              "dir": { "type": "string", "minLength": 1 },
-              "packages": { "type": "string", "default": "./..." },
-              "lint": { "type": "boolean", "default": true },
-              "lint_version": { "type": "string", "default": "v2.5.0" }
+              "dir": {
+                "type": "string",
+                "minLength": 1
+              },
+              "packages": {
+                "type": "string",
+                "default": "./..."
+              },
+              "lint": {
+                "type": "boolean",
+                "default": true
+              },
+              "lint_version": {
+                "type": "string",
+                "default": "v2.5.0"
+              }
             }
           }
         },
@@ -141,12 +158,32 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["dir"],
+            "required": [
+              "dir"
+            ],
             "properties": {
-              "dir": { "type": "string", "minLength": 1 },
-              "scripts": { "type": "string", "default": "lint test build" },
-              "node_version": { "type": "string", "default": "22" },
-              "package_manager": { "type": "string", "enum": ["auto", "npm", "pnpm", "yarn"], "default": "auto" }
+              "dir": {
+                "type": "string",
+                "minLength": 1
+              },
+              "scripts": {
+                "type": "string",
+                "default": "lint test build"
+              },
+              "node_version": {
+                "type": "string",
+                "default": "22"
+              },
+              "package_manager": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "npm",
+                  "pnpm",
+                  "yarn"
+                ],
+                "default": "auto"
+              }
             }
           }
         },
@@ -155,11 +192,22 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["dir"],
+            "required": [
+              "dir"
+            ],
             "properties": {
-              "dir": { "type": "string", "minLength": 1 },
-              "python_version": { "type": "string", "default": "3.12" },
-              "test_command": { "type": "string", "default": "" }
+              "dir": {
+                "type": "string",
+                "minLength": 1
+              },
+              "python_version": {
+                "type": "string",
+                "default": "3.12"
+              },
+              "test_command": {
+                "type": "string",
+                "default": ""
+              }
             }
           }
         }
@@ -172,14 +220,33 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "run": { "type": "string", "description": "Inline shell command (mutually exclusive with uses)." },
-          "uses": { "type": "string", "description": "Reusable workflow reference (mutually exclusive with run)." },
-          "dir": { "type": "string", "description": "Working directory for inline run command." },
-          "working_directory": { "type": "string", "description": "Alias for dir." },
+          "run": {
+            "type": "string",
+            "description": "Inline shell command (mutually exclusive with uses)."
+          },
+          "uses": {
+            "type": "string",
+            "description": "Reusable workflow reference (mutually exclusive with run)."
+          },
+          "dir": {
+            "type": "string",
+            "description": "Working directory for inline run command."
+          },
+          "working_directory": {
+            "type": "string",
+            "description": "Alias for dir."
+          },
           "paths": {
             "oneOf": [
-              { "type": "string" },
-              { "type": "array", "items": { "type": "string" } }
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             ],
             "description": "Optional changed-file globs; safely skipped without blocking verify when unmatched."
           },
@@ -205,7 +272,9 @@
       "properties": {
         "exclude": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Extra path globs excluded from static import scanning."
         },
         "modules": {
@@ -214,11 +283,20 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["path"],
+            "required": [
+              "path"
+            ],
             "properties": {
-              "path": { "type": "string", "minLength": 1 },
-              "owner": { "type": "string" },
-              "summary": { "type": "string" }
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "owner": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              }
             }
           }
         },
@@ -228,27 +306,61 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "from", "import"],
+            "required": [
+              "id",
+              "from",
+              "import"
+            ],
             "properties": {
-              "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
-              "enabled": { "type": "boolean", "default": true },
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]+$"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
               "from": {
                 "oneOf": [
-                  { "type": "string", "minLength": 1 },
-                  { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
                 ]
               },
               "exclude": {
                 "type": "array",
-                "items": { "type": "string" }
+                "items": {
+                  "type": "string"
+                }
               },
               "import": {
                 "oneOf": [
-                  { "type": "string", "minLength": 1 },
-                  { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
                 ]
               },
-              "reason": { "type": "string" }
+              "reason": {
+                "type": "string"
+              }
             }
           }
         }
@@ -261,388 +373,77 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "enabled": { "type": "boolean", "default": true },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
           "type": {
             "type": "string",
-            "enum": ["pattern", "regex", "path-immutable", "git-diff-immutable", "co-change", "root-guard", "dockerfile"]
+            "enum": [
+              "pattern",
+              "regex",
+              "path-immutable",
+              "git-diff-immutable",
+              "co-change",
+              "root-guard",
+              "dockerfile"
+            ]
           },
           "check": {
             "type": "string",
-            "enum": ["healthcheck", "non-root"],
+            "enum": [
+              "healthcheck",
+              "non-root"
+            ],
             "description": "Built-in Dockerfile check mode when type is 'dockerfile'."
           },
-          "pattern": { "type": "string", "description": "Regular expression for type: pattern." },
-          "include": { "type": "array", "items": { "type": "string" } },
-          "exclude": { "type": "array", "items": { "type": "string" } },
-          "when": { "type": "array", "items": { "type": "string" }, "description": "Trigger globs for type: co-change." },
-          "require": { "type": "array", "items": { "type": "string" }, "description": "Companion globs for type: co-change." },
-          "allow": { "type": "array", "items": { "type": "string" }, "description": "Allowed top-level root entries for type: root-guard." },
-          "reason": { "type": "string" },
-          "message": { "type": "string" },
-          "description": { "type": "string" }
-        }
-      }
-    },
-    "release": {
-      "type": "object",
-      "description": "Default post-deploy verification settings for .github/workflows/release.yml (overridable via GitHub Variables).",
-      "additionalProperties": false,
-      "properties": {
-        "health_url": { "type": "string" },
-        "expect_status": { "oneOf": [{ "type": "integer" }, { "type": "string" }] },
-        "expect_body": { "type": "string" },
-        "smoke_cmd": { "type": "string" }
-      }
-    },
-    "service": {
-      "type": "object",
-      "description": "Single source of truth for the service: health contract (`keel sync` generates keel-stack's health.yml from it), legacy PromQL SLO alerts, and release observability.",
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Logical service name matching OTEL_SERVICE_NAME (defaults to repository/project name)."
-        },
-        "namespace": {
-          "type": "string",
-          "description": "OpenTelemetry service.namespace (health.yml service.namespace)."
-        },
-        "kind": {
-          "type": "string",
-          "enum": ["api", "worker", "cron"],
-          "default": "api",
-          "description": "api serves HTTP and is probed from outside; worker / cron have no HTTP port and must declare heartbeats."
-        },
-        "tier": {
-          "type": "string",
-          "enum": ["critical", "standard", "best-effort"],
-          "description": "Criticality: drives keel-stack's default objectives and alert route (keel-stack default: standard)."
-        },
-        "level": {
-          "type": "string",
-          "enum": ["L0", "L1", "L2", "L3"],
-          "description": "Target keel-stack onboarding level (keel-stack default: L1). L3 needs deploy markers, e.g. Sentry releases registered by the keel release workflow."
-        },
-        "owner": { "type": "string", "description": "Owning team (used in alert text)." },
-        "runbook": { "type": "string", "pattern": "^https?://", "description": "Runbook URL attached to alerts." },
-        "alert_route": {
-          "type": "string",
-          "description": "keel-stack alert route override for this service (falls back to slo.alert_route when that is set explicitly; otherwise keel-stack picks one by tier)."
-        },
-        "base_url": {
-          "type": "string",
-          "pattern": "^https?://",
-          "description": "Public base URL of the service. Probe URLs are base_url + health_path / ready_path."
-        },
-        "health_path": {
-          "type": ["string", "null"],
-          "pattern": "^/",
-          "default": "/healthz",
-          "description": "Liveness probe HTTP path (must start with '/'); null or empty for none."
-        },
-        "ready_path": {
-          "type": ["string", "null"],
-          "pattern": "^/",
-          "default": "/readyz",
-          "description": "Readiness probe HTTP path (must start with '/'); null or empty for none."
-        },
-        "probes": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "Explicit probe URLs; override base_url + health_path / ready_path. Without either, release.health_url is used as the liveness probe of an api.",
-          "properties": {
-            "liveness": { "type": "string", "pattern": "^https?://" },
-            "readiness": { "type": "string", "pattern": "^https?://" }
-          }
-        },
-        "providers": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "Which service covers each health capability (copied as-is into health.yml). A string is shorthand for {provider: <name>}. Credentials never go here.",
-          "properties": {
-            "errors": {
-              "oneOf": [
-                { "type": "string", "enum": ["sentry", "keel-stack", "none"] },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["provider"],
-                  "properties": {
-                    "provider": { "type": "string", "enum": ["sentry", "keel-stack", "none"] },
-                    "organization": { "type": "string", "description": "Sentry organization slug (default: SENTRY_ORG)." },
-                    "project": { "type": "string", "description": "Sentry project slug (default: service.name). Also used to register releases and to count new issues after a deploy." },
-                    "team": { "type": "string" },
-                    "tag_key": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]+$", "description": "Tag that tells services sharing one Sentry project apart." },
-                    "tag_value": { "type": "string", "description": "Value of tag_key for this service (default: service.name)." }
-                  }
-                }
-              ]
-            },
-            "uptime": {
-              "oneOf": [
-                { "type": "string", "enum": ["betterstack", "keel-stack", "none"] },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["provider"],
-                  "properties": {
-                    "provider": { "type": "string", "enum": ["betterstack", "keel-stack", "none"] },
-                    "check_frequency": { "type": "integer", "minimum": 30 }
-                  }
-                }
-              ]
-            },
-            "notify": {
-              "oneOf": [
-                { "type": "string", "enum": ["feishu", "slack", "pagerduty", "webhook", "none"] },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["provider"],
-                  "properties": {
-                    "provider": { "type": "string", "enum": ["feishu", "slack", "pagerduty", "webhook", "none"] },
-                    "route": { "type": "string" },
-                    "relay_url": { "type": "string", "pattern": "^https?://" }
-                  }
-                }
-              ]
-            },
-            "heartbeat": {
-              "oneOf": [
-                { "type": "string", "enum": ["betterstack", "keel-stack", "none"] },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["provider"],
-                  "properties": { "provider": { "type": "string", "enum": ["betterstack", "keel-stack", "none"] } }
-                }
-              ]
-            },
-            "deploy_markers": {
-              "oneOf": [
-                { "type": "string", "enum": ["sentry", "keel-stack", "none"] },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["provider"],
-                  "properties": { "provider": { "type": "string", "enum": ["sentry", "keel-stack", "none"] } }
-                }
-              ]
+          "pattern": {
+            "type": "string",
+            "description": "Regular expression for type: pattern."
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
-          }
-        },
-        "objectives": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "Long-window health objectives (health.yml slo, OpenSLO style). Leave out to accept keel-stack's tier defaults. Unrelated to the short-window PromQL alert thresholds in slo.",
-          "properties": {
-            "time_window": { "type": "string", "pattern": "^[0-9]+(d|w)$", "description": "Rolling window, e.g. 30d." },
-            "availability": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Share of successful probes, e.g. 0.999." },
-            "errors": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Share of requests that are not 5xx, e.g. 0.999." },
-            "latency": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "target": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Share of requests at or under `seconds`, e.g. 0.99." },
-                "seconds": { "type": "number", "exclusiveMinimum": 0, "description": "Threshold in seconds; must be a histogram bucket boundary (0.25, 0.5, 1, 2.5, 5)." }
-              }
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
-          }
-        },
-        "dependencies": {
-          "type": "array",
-          "description": "What the service needs, measured from its own side.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["name"],
-            "properties": {
-              "name": { "type": "string", "minLength": 1 },
-              "kind": { "type": "string", "enum": ["database", "cache", "queue", "external-api", "service"] },
-              "critical": { "type": "boolean" },
-              "target": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
-              "probe": { "type": "string", "pattern": "^(https?|tcp)://" }
-            }
-          }
-        },
-        "heartbeats": {
-          "type": "array",
-          "description": "Scheduled or background work that must keep completing within max_age.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["name", "max_age"],
-            "properties": {
-              "name": { "type": "string", "minLength": 1 },
-              "max_age": { "type": "string", "pattern": "^[0-9]+(s|m|h|d|w)$" }
-            }
-          }
-        },
-        "context": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "Diagnostic signals the service emits (keel-stack L3); never used to compute health.",
-          "properties": {
-            "traces": { "type": "boolean" },
-            "logs": { "type": "boolean" },
-            "deploy_markers": { "type": "boolean" }
-          }
-        },
-        "keel_stack": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "Optional CI check that hosted providers match this service's health.yml (keel-stack plan --fail-on drift).",
-          "properties": {
-            "plan_in_ci": {
-              "type": "boolean",
-              "default": false,
-              "description": "true -> `keel sync` adds .github/workflows/keel-stack-plan.yml running keel-stack plan --fail-on drift."
+          },
+          "when": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "ref": {
-              "type": "string",
-              "default": "v0.4.0",
-              "description": "keel-stack git tag or branch to install in CI (default v0.4.0)."
+            "description": "Trigger globs for type: co-change."
+          },
+          "require": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "config": {
-              "type": "string",
-              "default": "stack.yml",
-              "description": "Path of keel-stack's stack.yml in this repository."
-            }
-          }
-        },
-        "health_file": {
-          "oneOf": [
-            { "type": "string", "pattern": "^[^/].*\\.ya?ml$" },
-            { "type": "boolean", "const": false }
-          ],
-          "default": "ops/health.yml",
-          "description": "Where `keel sync` writes the generated keel-stack health.yml (relative path), or false to not generate it."
-        },
-        "slo": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "p95_ms": { "type": "number", "exclusiveMinimum": 0, "default": 500 },
-            "error_rate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.01 },
-            "window": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" },
-            "for": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" },
-            "alert_route": { "type": "string", "default": "p0_prod" }
-          }
-        },
-        "observability": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "export_alert_rules": {
-              "type": "boolean",
-              "default": false,
-              "description": "When true, `keel sync` exports Prometheus/VictoriaMetrics alerting rules to ops/keel-alert-rules.yml."
+            "description": "Companion globs for type: co-change."
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "grafana_annotations": {
-              "type": "boolean",
-              "default": false,
-              "description": "Push Grafana deployment annotations on successful release when GRAFANA_URL & GRAFANA_API_TOKEN are set."
-            },
-            "sentry_release": {
-              "type": "boolean",
-              "default": false,
-              "description": "Report release to GlitchTip/Sentry when SENTRY_* secrets are set; also sets health.yml context.deploy_markers."
-            },
-            "verify_promql": {
-              "type": "string",
-              "default": "",
-              "description": "Optional PromQL expression evaluated during post-deploy verification."
-            },
-            "verify_max_value": {
-              "type": "number",
-              "minimum": 0,
-              "default": 0.05,
-              "description": "Maximum allowed sample value for verify_promql before triggering automatic rollback."
-            },
-            "verify_sentry": {
-              "type": "boolean",
-              "description": "Post-deploy Sentry new-issue gate (managed mode). Default: true when providers.errors is sentry."
-            },
-            "verify_sentry_minutes": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 30,
-              "default": 10,
-              "description": "Minutes to watch a release for new Sentry issues after deployment (0 checks once)."
-            },
-            "verify_sentry_max_new_issues": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "description": "New unresolved Sentry issues first seen in the release that are tolerated before rollback."
-            }
+            "description": "Allowed top-level root entries for type: root-guard."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
           }
         }
-      }
-    },
-    "notify": {
-      "type": "object",
-      "description": "Reliable webhook notification configuration (retries, strict Feishu JSON receipt check, optional HMAC-SHA256 signing, fallback).",
-      "additionalProperties": false,
-      "properties": {
-        "provider": {
-          "type": "string",
-          "enum": ["feishu", "slack", "webhook"],
-          "default": "feishu"
-        },
-        "on_main_fail": {
-          "oneOf": [{ "type": "string" }, { "type": "boolean" }],
-          "default": "p0_prod",
-          "description": "Route name alerted when default-branch CI fails; empty or false disables."
-        },
-        "retries": { "type": "integer", "minimum": 1, "default": 3 },
-        "retry_delay_seconds": { "type": "number", "minimum": 0, "default": 1 },
-        "routes": {
-          "type": "object",
-          "additionalProperties": { "type": "string" },
-          "description": "Map of logical route names to GitHub Secret / environment variable names."
-        }
-      }
-    },
-    "probes": {
-      "type": "object",
-      "description": "Declarative synthetic endpoint probes and third-party vendor health checks.",
-      "additionalProperties": false,
-      "properties": {
-        "repeat_alert_minutes": { "type": "number", "minimum": 1, "default": 60 },
-        "endpoints": {
-          "type": "array",
-          "items": { "$ref": "#/definitions/probe" }
-        },
-        "vendors": {
-          "type": "array",
-          "items": { "$ref": "#/definitions/probe" }
-        }
-      }
-    }
-  },
-  "definitions": {
-    "probe": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["name", "url"],
-      "properties": {
-        "name": { "type": "string", "minLength": 1 },
-        "url": { "type": "string", "pattern": "^https?://" },
-        "method": { "type": "string", "default": "GET" },
-        "expect_status": {
-          "oneOf": [
-            { "type": "integer" },
-            { "type": "array", "items": { "type": "integer" } }
-          ],
-          "default": [200]
-        },
-        "expect_body": { "type": "string" },
-        "timeout_ms": { "type": "number", "minimum": 100, "default": 5000 },
-        "severity": { "type": "string", "enum": ["P0", "P1", "P2", "INFO"], "default": "P1" },
-        "route": { "type": "string" },
-        "headers": { "type": "object", "additionalProperties": { "type": "string" } }
       }
     }
   }

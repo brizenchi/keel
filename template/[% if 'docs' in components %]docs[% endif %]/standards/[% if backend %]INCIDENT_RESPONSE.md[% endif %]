@@ -31,7 +31,7 @@ detect → assess severity → mitigate → diagnose → fix → confirm recover
 | Abnormal traffic | rate-limit or block the source at the edge |
 
 ### 3. Diagnose
-1. **Metrics**: when did error rate and latency change? Check Grafana deployment annotations and low-cardinality `service` SLO panels (alert rules exported from `keel.yml` to `ops/keel-alert-rules.yml`).
+1. **Metrics**: when did error rate and latency change? Check deployment markers and low-cardinality `service` SLO panels in your monitoring platform.
 2. **Traces**: find failing or slow requests and see which step went wrong (exported via standard `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME`).
 3. **Logs**: filter JSON structured logs by `trace_id` for the failing request.
 4. For user reports, ask for `X-Trace-Id` (or `X-Request-ID`) from the HTTP response header to jump straight to the trace and logs.

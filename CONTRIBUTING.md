@@ -23,7 +23,7 @@ copier.yml               questions, components, template settings
 template/                files rendered into projects ([[ ]] / [% %] Jinja delimiters)
 template/.keel/bin/keel  the CLI (also what install.sh downloads)
 .github/workflows/       reusable workflows (pr-title, pr-contract, ci-guards, secrets,
-                         ratchets, architecture, notify, post-deploy-verify, go, node,
+                         ratchets, architecture, go, node,
                          python) + this repo's CI and release
 docs/                    user documentation
 tests/run.sh             self-test
@@ -46,7 +46,7 @@ The self-test checks these requirements first and stops with a list of
 anything missing. It then snapshots your working tree into a throwaway Git
 repository, renders the template in several configurations, lints the output
 (YAML, actionlint, shellcheck, links, leftover template syntax), exercises
-the CLI (`init`, `sync`, `check`, `notify-test`, `status`, `update`, and the
+the CLI (`init`, `sync`, `check`, `status`, `update`, and the
 compatibility commands) and verifies that `update` keeps local edits.
 
 Try the CLI against your working copy:

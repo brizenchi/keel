@@ -4,11 +4,11 @@
 # Snapshots the working tree (including uncommitted changes) into a throwaway
 # Git repository, then exercises the CLI and the rendered output:
 # keel.yml + JSON Schema + built-in presets, keel init / sync / check /
-# notify-test / status / update, custom actions, Go/TS/Python architecture
+# status / update (including v2 -> v3 cleanup), custom actions, Go/TS/Python architecture
 # boundaries, 4-type constraints engine, unified monotonic baselines,
-# PR contract, CI guards, release & post-deploy verify, synthetic probes,
-# reliable notifications (retries, Feishu code!=0, HMAC signing, fallback),
-# compatibility commands, and install.sh checksum verification.
+# PR contract, CI guards, the release workflow (semver tag + GitHub Release),
+# rejection of settings removed in v3, compatibility commands, and install.sh
+# checksum verification.
 #
 # Requires: uv, git, python3, actionlint, shellcheck.
 # The CLI runs under $KEEL_TEST_BASH (default /bin/bash, i.e. bash 3.2 on
@@ -151,20 +151,21 @@ done
 
 echo "== help"
 check "keel --help shows usage" "keel --help | grep -q 'Core commands'"
-for c in init sync check notify-test update status github; do
+for c in init sync check update status github; do
   check "keel $c --help shows usage" "keel $c --help 2>&1 | grep -q 'Core commands'"
 done
+rc=0; out=$(keel notify-test 2>&1) || rc=$?
+check "notify-test is removed: prints a hint and exits 2" "[ $rc = 2 ] && grep -q 'removed in keel v3' <<<\"\$out\" && grep -q 'keel-stack' <<<\"\$out\""
 
-snapshot "$work/tpl" v2.0.0
+snapshot "$work/tpl" v3.0.0
 
 # ---------------------------------------------------------------- init with presets & auto-detect
 
-echo "== init: --preset go-backend,feishu-alerts,production-service,strict-pr"
+echo "== init: --preset go-backend,strict-pr"
 d=$(new_repo preset_full)
-(cd "$d" && keel init --preset go-backend,feishu-alerts,production-service,strict-pr >/dev/null)
+(cd "$d" && keel init --preset go-backend,strict-pr >/dev/null)
 for f in keel.yml .keel/schema.json .keel/baselines.txt .keel/answers.yml .keel/bin/keel \
-         .keel/required-checks.txt .github/workflows/keel.yml .github/workflows/release.yml \
-         .github/workflows/probes.yml .github/ISSUE_TEMPLATE/bug_report.yml \
+         .keel/required-checks.txt .github/workflows/keel.yml .github/ISSUE_TEMPLATE/bug_report.yml \
          docs/ARCHITECTURE_MAP.md docs/standards/GO.md docs/standards/API_STANDARD.md; do
   check "generated $f" "[ -e '$d/$f' ]"
 done
@@ -173,18 +174,17 @@ for legacy in .keel/architecture.yml .keel/ratchets.yml .keel/architecture-basel
 done
 check "keel.yml references schema.json" "head -1 '$d/keel.yml' | grep -q 'yaml-language-server: \$schema=.keel/schema.json'"
 check "strict-pr sets require_issue: true" "grep -q 'require_issue: true' '$d/keel.yml' && grep -q 'require-linked-issue: true' '$d/.github/workflows/keel.yml'"
-check "production-service enables release and probes" "[ -f '$d/.github/workflows/release.yml' ] && [ -f '$d/.github/workflows/probes.yml' ]"
 check "ARCHITECTURE_MAP.md is under 50 lines" "[ \"\$(wc -l < '$d/docs/ARCHITECTURE_MAP.md' | tr -d ' ')\" -lt 50 ]"
-check "release.yml calls post-deploy-verify@v2 and notify@v2" \
-  "grep -q 'post-deploy-verify.yml@v2' '$d/.github/workflows/release.yml' && grep -q 'notify.yml@v2' '$d/.github/workflows/release.yml' && grep -q 'cancel-in-progress: false' '$d/.github/workflows/release.yml'"
-check "release.yml includes Grafana annotation and Sentry/GlitchTip release hooks" \
-  "grep -q 'Push Grafana deployment annotation' '$d/.github/workflows/release.yml' && grep -q 'Register Sentry / GlitchTip release' '$d/.github/workflows/release.yml'"
-check "probes.yml calls keel check --probes" "grep -q 'keel check' '$d/.github/workflows/probes.yml' && grep -q 'keel.yml' '$d/.github/workflows/probes.yml'"
+check "no notification or production-check workflows are generated" "[ ! -e '$d/.github/workflows/probes.yml' ] && [ ! -e '$d/.github/workflows/release.yml' ] && ! grep -q 'notify' '$d/.github/workflows/keel.yml'"
+check "generated workflows reference keel's reusable workflows @v3" "grep -q 'brizenchi/keel/.github/workflows/pr-title.yml@v3' '$d/.github/workflows/keel.yml' && ! grep -rq '@v2' '$d/.github/workflows'"
+check "generated keel.yml passes .keel/schema.json" "python3 -c 'import json,sys,yaml,jsonschema; jsonschema.validate(yaml.safe_load(open(sys.argv[1])), json.load(open(sys.argv[2])))' '$d/keel.yml' '$d/.keel/schema.json'"
+check "schema.json rejects the sections removed in v3" "python3 -c 'import json,sys,yaml,jsonschema; c=yaml.safe_load(open(sys.argv[1])); c[\"notify\"]={\"provider\": \"feishu\"}; jsonschema.validate(c, json.load(open(sys.argv[2])))' '$d/keel.yml' '$d/.keel/schema.json' 2>/dev/null; [ \$? -ne 0 ]"
+check "keel.yml has no notify / probes / release / service sections" "python3 -c 'import yaml,sys; c=yaml.safe_load(open(sys.argv[1])); assert not set(c) & {\"notify\",\"probes\",\"release\",\"service\"}, c.keys()' '$d/keel.yml'"
 lint_output "$d"
 commit_all "$d"
 out=$(cd "$d" && keel status)
 check "status reports in sync with keel.yml" "grep -q 'sync: in sync with keel.yml' <<<\"\$out\""
-check "status lists active presets" "grep -q 'go-backend' <<<\"\$out\" && grep -q 'feishu-alerts' <<<\"\$out\""
+check "status lists active presets" "grep -q 'go-backend' <<<\"\$out\" && grep -q 'strict-pr' <<<\"\$out\""
 check "status reports missing git hooks" "grep -q 'git hooks not installed' <<<\"\$out\""
 mkdir -p "$work/hooks" && printf '#!/bin/sh\n# lefthook\n' > "$work/hooks/pre-commit"
 (cd "$d" && git config core.hooksPath "$work/hooks")
@@ -201,8 +201,7 @@ commit_all "$d"
 check "auto-detect adds go-backend and node-web presets" "grep -q 'go-backend' '$d/keel.yml' && grep -q 'node-web' '$d/keel.yml'"
 check "auto-detect generates go and node CI jobs" "grep -q '^  go-root:' '$d/.github/workflows/keel.yml' && grep -q '^  node-root:' '$d/.github/workflows/keel.yml'"
 check "required-checks locks only verify" "grep -qx 'verify' '$d/.keel/required-checks.txt' && [ \"\$(github_dry_run_checks '$d')\" = 1 ]"
-check "default-branch CI failure notification job present" "grep -q '^  notify-failure:' '$d/.github/workflows/keel.yml' && grep -q 'notify.yml@v2' '$d/.github/workflows/keel.yml'"
-check "keel-stack plan CI check is off by default" "[ ! -e '$d/.github/workflows/keel-stack-plan.yml' ] && [ ! -e '$d/ops/health.yml' ]"
+check "no default-branch failure notification job (keel-stack handles workflow_run events)" "! grep -q 'notify' '$d/.github/workflows/keel.yml'"
 lint_output "$d"
 
 echo "== init: legacy per-check mode, minimal, backend=false, cionly, reusable"
@@ -252,7 +251,7 @@ lint_output "$d"
 
 echo "== sync: edit keel.yml -> drift detection -> custom actions & module AGENTS.md"
 d=$(new_repo synctest)
-(cd "$d" && keel init --preset go-backend,feishu-alerts >/dev/null)
+(cd "$d" && keel init --preset go-backend >/dev/null)
 cat > "$d/.github/workflows/bench.yml" <<'YAML'
 name: bench
 on:
@@ -269,7 +268,7 @@ commit_all "$d"
 cat > "$d/keel.yml" <<'YAML'
 # yaml-language-server: $schema=.keel/schema.json
 version: 1
-presets: [go-backend, feishu-alerts]
+presets: [go-backend]
 
 github:
   repo: acme/synctest
@@ -304,21 +303,6 @@ architecture:
   forbid: []
 
 rules: {}
-
-notify:
-  provider: feishu
-  on_main_fail: release_git
-  routes:
-    p0_prod: ALERT_WEBHOOK_P0_PROD
-    release_git: ALERT_WEBHOOK_RELEASE_GIT
-    data_pipeline: ALERT_WEBHOOK_DATA_PIPELINE
-    db_errors: ALERT_WEBHOOK_DB_ERRORS
-    ext_api: ALERT_WEBHOOK_EXT_API
-    heartbeat: ALERT_WEBHOOK_HEARTBEAT
-
-probes:
-  endpoints: []
-  vendors: []
 YAML
 
 out=$(cd "$d" && keel status)
@@ -331,7 +315,6 @@ check "sync renders action-e2e with timeout and path filter" \
   "grep -q '^  action-e2e:' '$d/.github/workflows/keel.yml' && grep -q 'timeout-minutes: 10' '$d/.github/workflows/keel.yml' && grep -q 'Check changed paths' '$d/.github/workflows/keel.yml'"
 check "required action wired into verify needs; optional action excluded" \
   "grep -E '^    needs: \[.*action-e2e.*\]' '$d/.github/workflows/keel.yml' && ! grep -E '^    needs: \[.*action-opt-bench.*\]' '$d/.github/workflows/keel.yml'"
-check "notify-failure wired to release_git secret" "grep -q 'secrets.ALERT_WEBHOOK_RELEASE_GIT' '$d/.github/workflows/keel.yml'"
 check "sync scaffolds services/billing/AGENTS.md with 3 sections" \
   "[ -f '$d/services/billing/AGENTS.md' ] && grep -q '^## Boundaries & Ownership' '$d/services/billing/AGENTS.md' && grep -q '^## Invariants (Must Never Break)' '$d/services/billing/AGENTS.md' && grep -q '^## Traps That Already Cost Us' '$d/services/billing/AGENTS.md'"
 out=$(cd "$d" && keel status)
@@ -488,11 +471,11 @@ printf 'print("allowed when overridden")\n' > "$d/src/domain/ok_print.py"
 check "keel.yml override disables single preset rule" "(cd '$d' && keel check >/dev/null)"
 rm "$d/src/domain/ok_print.py"
 
-# ---------------------------------------------------------------- docker-service, observability & service alert-rule export
+# ---------------------------------------------------------------- docker-service & observability (code-level rules)
 
-echo "== docker-service, observability presets & service contract"
+echo "== docker-service & observability presets"
 d=$(new_repo obstest)
-(cd "$d" && keel init --preset go-backend,docker-service,observability,feishu-alerts,production-service >/dev/null); commit_all "$d"
+(cd "$d" && keel init --preset go-backend,docker-service,observability >/dev/null); commit_all "$d"
 
 # Multi-stage Dockerfile: missing HEALTHCHECK & USER in final stage (builder stage USER does not count)
 cat > "$d/Dockerfile" <<'DOCKER'
@@ -566,280 +549,73 @@ check "observability blocks high-cardinality user_id in OTel metric.WithAttribut
 rm "$d/internal/metrics/bad.go"
 commit_all "$d"
 
-# Service schema validation (invalid paths/SLO/route rejected)
-cat >> "$d/keel.yml" <<'YAML'
-service:
-  name: billing-api
-  health_path: healthz
-  slo:
-    p95_ms: 0
-    error_rate: 1.5
-    alert_route: nonexistent_route
-YAML
-check "keel check rejects invalid service health_path, slo, and alert_route" "! (cd '$d' && keel check >/dev/null 2>&1)"
+# ---------------------------------------------------------------- settings removed in v3 are rejected, not ignored
 
-# Valid service block with export_alert_rules: true -> status sees drift -> sync exports ops/keel-alert-rules.yml
-(cd "$d" && git checkout -- keel.yml)
-cat >> "$d/keel.yml" <<'YAML'
-service:
-  name: billing-api
-  health_path: /healthz
-  ready_path: /readyz
-  slo:
-    p95_ms: 250
-    error_rate: 0.02
-    window: 5m
-    for: 5m
-    alert_route: p0_prod
-  observability:
-    export_alert_rules: true
-    grafana_annotations: true
-    sentry_release: true
-    verify_promql: 'sum(rate(http_server_requests_total{service="billing-api",status=~"5.."}[5m]))'
-    verify_max_value: 0.02
-YAML
-out=$(cd "$d" && keel status)
-check "status detects alert_rules drift before keel sync" "grep -q 'alert_rules' <<<\"\$out\""
-(cd "$d" && keel sync >/dev/null)
-check "keel sync exports ops/keel-alert-rules.yml" "[ -f '$d/ops/keel-alert-rules.yml' ]"
-check "exported alert rules contain valid Prometheus SLO rules" \
-  "python3 -c 'import yaml, sys; d=yaml.safe_load(open(sys.argv[1])); names=[r[\"alert\"] for r in d[\"groups\"][0][\"rules\"]]; assert names==[\"KeelServiceHighErrorRate\",\"KeelServiceHighLatencyP95\"]; assert \"> 0.25\" in d[\"groups\"][0][\"rules\"][1][\"expr\"]; assert d[\"groups\"][0][\"rules\"][0][\"labels\"][\"service\"]==\"billing-api\"' '$d/ops/keel-alert-rules.yml'"
-check "keel sync wires verify_promql into release.yml" "grep -q 'billing-api' '$d/.github/workflows/release.yml'"
-check "without a Sentry errors provider, release.yml keeps the legacy SENTRY_PROJECT secret and no gate" "grep -q 'SENTRY_PROJECT: \${{ secrets.SENTRY_PROJECT }}' '$d/.github/workflows/release.yml' && ! grep -q 'sentry-project:' '$d/.github/workflows/release.yml'"
-lint_output "$d"
-commit_all "$d"
-sed -i.bak 's/export_alert_rules: true/export_alert_rules: false/' "$d/keel.yml" && rm "$d/keel.yml.bak"
-(cd "$d" && keel sync >/dev/null)
-check "disabling export_alert_rules removes ops/keel-alert-rules.yml" "[ ! -e '$d/ops/keel-alert-rules.yml' ]"
-
-# ---------------------------------------------------------------- service health contract: keel.yml -> keel-stack health.yml
-health_schema="$repo/tests/fixtures/keel-stack/schema-1.1/health.schema.json"
-validate_health() { # validate_health <health.yml>: keel-stack health schema 1.1 (see tests/fixtures/keel-stack)
-  python3 - "$health_schema" "$1" <<'PY'
-import json, sys, yaml, jsonschema
-jsonschema.validate(yaml.safe_load(open(sys.argv[2])), json.load(open(sys.argv[1])))
-PY
-}
-validate_keel_schema() { # validate_keel_schema <dir>: keel.yml against the rendered .keel/schema.json
-  python3 - "$1/.keel/schema.json" "$1/keel.yml" <<'PY'
-import json, sys, yaml, jsonschema
-jsonschema.validate(yaml.safe_load(open(sys.argv[2])), json.load(open(sys.argv[1])))
-PY
-}
-set_service() { # set_service <dir> <yaml for the service mapping>
-  python3 - "$1/keel.yml" "$2" <<'PY'
-import sys, yaml
-path, svc = sys.argv[1], sys.argv[2]
-cfg = yaml.safe_load(open(path))
-cfg["service"] = yaml.safe_load(svc)
-open(path, "w").write("# yaml-language-server: $schema=.keel/schema.json\n" + yaml.safe_dump(cfg, sort_keys=False))
-PY
-}
-check "legacy service block (name/paths/slo only) generates ops/health.yml" "[ -f '$d/ops/health.yml' ]"
-check "legacy health.yml passes the keel-stack health schema 1.1" "validate_health '$d/ops/health.yml'"
-check "legacy keel.yml still passes .keel/schema.json" "validate_keel_schema '$d'"
-check "legacy slo.alert_route carries over as alert_route" "python3 -c 'import yaml,sys; s=yaml.safe_load(open(sys.argv[1]))[\"service\"]; assert s[\"name\"]==\"billing-api\" and s[\"alert_route\"]==\"p0_prod\" and \"probes\" not in s, s' '$d/ops/health.yml'"
-check "observability.sentry_release maps to context.deploy_markers" "python3 -c 'import yaml,sys; s=yaml.safe_load(open(sys.argv[1]))[\"service\"]; assert s[\"context\"]=={\"deploy_markers\": True}, s' '$d/ops/health.yml'"
-check "health.yml records generated_by {tool: keel, version, source: keel.yml, schema_version: 1.1}" "python3 - '$d/ops/health.yml' '$repo/template/.keel/bin/keel' <<'PY'
-import re, sys, yaml
-g = yaml.safe_load(open(sys.argv[1]))['generated_by']
-cli = re.search(r'^KEEL_CLI_VERSION=\"(.+)\"$', open(sys.argv[2]).read(), re.M).group(1)
-assert g == {'tool': 'keel', 'version': cli, 'source': 'keel.yml', 'schema_version': '1.1'}, g
-PY"
-check "health schema fixture is the 1.1 schema with the stable v1 \$id" "python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"\$id\"]==\"https://github.com/brizenchi/keel-stack/schemas/health/v1.json\" and d[\"x-schema-version\"]==\"1.1\"' '$health_schema'"
-check "generated health.yml starts with the do-not-edit header" "head -1 '$d/ops/health.yml' | grep -q '^# Generated by keel from keel.yml'"
-commit_all "$d"
-
-set_service "$d" '
-name: billing-api
-namespace: payments
-kind: api
-tier: critical
-level: L3
-owner: team-payments
-runbook: https://docs.example.com/runbooks/billing-api
-base_url: https://billing.example.com
-health_path: /healthz
-ready_path: /readyz
-providers:
-  errors: { provider: sentry, project: billing, tag_key: server_name }
-  uptime: { provider: betterstack, check_frequency: 180 }
-  notify: { provider: feishu, route: p0_prod, relay_url: "https://relay.example.com" }
-  heartbeat: betterstack
-  deploy_markers: sentry
-objectives:
-  time_window: 30d
-  availability: 0.999
-  latency: { target: 0.99, seconds: 0.25 }
-dependencies:
-  - { name: postgres-main, kind: database, critical: true, probe: "tcp://postgres.internal:5432" }
-  - { name: stripe-api, kind: external-api, target: 0.99 }
-heartbeats:
-  - { name: nightly-invoice-run, max_age: 26h }
-context: { traces: true, logs: true, deploy_markers: true }
-slo: { p95_ms: 250, error_rate: 0.02 }
-observability: { sentry_release: true, verify_sentry_minutes: 15, verify_sentry_max_new_issues: 1 }
-'
-check "full service block passes .keel/schema.json" "validate_keel_schema '$d'"
-check "keel check fails while health.yml is stale (keel.yml changed, no keel sync)" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
-out=$(cd "$d" && keel status)
-check "status detects health_file drift" "grep -q 'health_file' <<<\"\$out\""
-(cd "$d" && keel sync >/dev/null)
-check "full health.yml passes the keel-stack health schema 1.1" "validate_health '$d/ops/health.yml'"
-check "health.yml maps keel.yml fields (probes from base_url, providers, objectives, heartbeats)" "python3 - '$d/ops/health.yml' <<'PY'
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))
-s = d['service']
-assert d['version'] == 1
-assert (s['kind'], s['tier'], s['level'], s['namespace']) == ('api', 'critical', 'L3', 'payments'), s
-assert s['probes'] == {'liveness': 'https://billing.example.com/healthz', 'readiness': 'https://billing.example.com/readyz'}, s['probes']
-assert s['providers']['errors'] == {'provider': 'sentry', 'project': 'billing', 'tag_key': 'server_name'}
-assert s['providers']['deploy_markers'] == 'sentry'
-assert s['slo'] == {'timeWindow': {'duration': '30d', 'isRolling': True}, 'objectives': {'availability': {'target': 0.999}, 'latency': {'target': 0.99, 'op': 'lte', 'value': 0.25}}}, s['slo']
-assert s['heartbeats'] == [{'name': 'nightly-invoice-run', 'max_age': '26h'}]
-assert s['dependencies'][0]['probe'] == 'tcp://postgres.internal:5432'
-assert 'alert_route' not in s and 'p95_ms' not in str(s)
-PY"
-check "keel check passes once health.yml is in sync" "(cd '$d' && keel check --only schema >/dev/null 2>&1)"
-rel="$d/.github/workflows/release.yml"
-cp "$rel" "$work/release-sentry.yml"
-check "release.yml registers the Sentry release in the health.yml project (providers.errors.project)" "grep -q 'SENTRY_PROJECT: \"billing\"' '$rel'"
-check "release.yml registers the Sentry release in the deploy job, before verify" "python3 -c 'import yaml,sys; j=yaml.safe_load(open(sys.argv[1]))[\"jobs\"]; assert any(s.get(\"name\")==\"Register Sentry / GlitchTip release\" for s in j[\"deploy\"][\"steps\"]); assert not any(s.get(\"name\",\"\").startswith(\"Report GlitchTip\") for s in j[\"promote\"][\"steps\"])' '$rel'"
-check "release.yml enables the Sentry new-issue gate (managed mode) from keel.yml" "python3 - '$rel' <<'PY'
-import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
-w = doc['jobs']['verify']['with']
-assert \"'billing'\" in w['sentry-project'], w
-assert w['sentry-release'] == '\${{ needs.plan.outputs.sentry_release }}'
-assert w['sentry-tag-key'] == 'server_name' and w['sentry-tag-value'] == 'billing-api', w
-assert \"'15'\" in w['sentry-window-minutes'] and \"'1'\" in w['sentry-max-new-issues'], w
-assert 'https://billing.example.com/readyz' in w['ready-url'], w
-assert 'sentry_auth_token' in doc['jobs']['verify']['secrets']
-assert any(s.get('name') == 'Check Sentry new-issue gate prerequisites' for s in doc['jobs']['plan']['steps'])
-PY"
-lint_output "$d"
-commit_all "$d"
-echo "level: L0" >> "$d/ops/health.yml"
-check "keel check rejects a hand-edited health.yml" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
-(cd "$d" && git checkout -- ops/health.yml)
-sed -i.bak 's/^  version: .*/  version: 0.0.1/' "$d/ops/health.yml" && rm "$d/ops/health.yml.bak"
-check "a keel upgrade alone (generated_by.version differs) does not fail keel check" "grep -q 'version: 0.0.1' '$d/ops/health.yml' && (cd '$d' && keel check --only schema >/dev/null 2>&1)"
-(cd "$d" && git checkout -- ops/health.yml)
-
-# health_file: custom path moves the file; false removes it
-python3 - "$d/keel.yml" <<'PY'
-import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); cfg["service"]["health_file"] = "deploy/billing-api.health.yml"
-open(sys.argv[1], "w").write(yaml.safe_dump(cfg, sort_keys=False))
-PY
-(cd "$d" && keel sync >/dev/null)
-check "health_file writes to the configured path" "validate_health '$d/deploy/billing-api.health.yml'"
-check "moving health_file removes the old generated ops/health.yml" "[ ! -e '$d/ops/health.yml' ]"
-commit_all "$d"
-python3 - "$d/keel.yml" <<'PY'
-import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); cfg["service"]["health_file"] = False
-open(sys.argv[1], "w").write(yaml.safe_dump(cfg, sort_keys=False))
-PY
-(cd "$d" && keel sync >/dev/null)
-check "health_file: false stops generating health.yml" "[ ! -e '$d/ops/health.yml' ] && grep -q 'billing-api.health.yml' <<<\"\$(cd '$d' && git status --porcelain)\""
-(cd "$d" && git checkout -- . && git clean -fdq)
-
-# A hand-written file at the target path is never overwritten
-python3 - "$d/keel.yml" <<'PY'
-import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); cfg["service"]["health_file"] = "ops/health.yml"
-open(sys.argv[1], "w").write(yaml.safe_dump(cfg, sort_keys=False))
-PY
-mkdir -p "$d/ops" && printf 'version: 1\nservice: {name: hand-made}\n' > "$d/ops/health.yml" && commit_all "$d"
-check "keel sync refuses to overwrite a hand-written health.yml" "! (cd '$d' && keel sync >/dev/null 2>&1) && grep -q hand-made '$d/ops/health.yml'"
-(cd "$d" && git rm -q ops/health.yml && gitc commit -qm "chore: drop hand-made health.yml")
-
-# Invalid health fields are rejected
-for bad_svc in \
-  '{name: jobs, kind: worker}' \
-  '{name: "bad name"}' \
-  '{name: x, tier: gold}' \
-  '{name: x, providers: {errors: datadog}}' \
-  '{name: x, providers: {uptime: {provider: betterstack, check_frequency: 5}}}' \
-  '{name: x, objectives: {availability: 99.9}}' \
-  '{name: x, heartbeats: [{name: nightly}]}' \
-  '{name: x, dependencies: [{name: db, kind: mainframe}]}' \
-  '{name: x, health_file: /etc/health.yml}' \
-  '{name: x, observability: {verify_sentry: true}}' \
-  '{name: x, providers: {errors: sentry}, observability: {verify_sentry_minutes: 45}}'; do
+echo "== v3: removed settings, presets and components are rejected with a clear error"
+for bad in \
+  'notify: {provider: feishu}' \
+  'probes: {endpoints: []}' \
+  'service: {name: billing-api}' \
+  'release: {health_url: "https://x.example/healthz"}'; do
   cp "$d/keel.yml" "$work/keel.yml.saved"
-  set_service "$d" "$bad_svc"
-  check "keel check rejects service $bad_svc" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
+  printf '%s\n' "$bad" >> "$d/keel.yml"
+  key=${bad%%:*}
+  out=$(cd "$d" && keel check --only schema 2>&1 || true)
+  check "keel check rejects '$key:' as removed in v3" "grep -q \"'$key' was removed in keel v3\" <<<\"\$out\""
   cp "$work/keel.yml.saved" "$d/keel.yml"
 done
-set_service "$d" '{name: jobs, kind: cron, heartbeats: [{name: hourly-sync, max_age: 2h}]}'
-(cd "$d" && keel sync >/dev/null)
-check "cron service with heartbeats generates a valid health.yml without probes" "validate_health '$d/ops/health.yml' && ! grep -q probes '$d/ops/health.yml'"
-(cd "$d" && git checkout -- . && git clean -fdq)
-
-# ---------------------------------------------------------------- keel-stack plan in CI (opt-in at keel init, switch in keel.yml)
-echo "== keel-stack plan --fail-on drift in CI"
-d=$(new_repo keel-stack-plan)
-(cd "$d" && keel init --defaults -- --data keel_stack_plan=true >/dev/null)
-ks="$d/.github/workflows/keel-stack-plan.yml"
-check "keel init with keel_stack_plan=true adds keel-stack-plan.yml" "[ -f '$ks' ]"
-check "keel.yml carries the switch (plan_in_ci: true, keel-stack pinned to v0.4.0 by default)" "python3 -c 'import yaml,sys; k=yaml.safe_load(open(sys.argv[1]))[\"service\"][\"keel_stack\"]; assert k==dict(plan_in_ci=True, ref=\"v0.4.0\", config=\"stack.yml\"), k' '$d/keel.yml'"
-check "keel init also generates ops/health.yml for the service" "validate_health '$d/ops/health.yml' && grep -q 'name: keel-stack-plan' '$d/ops/health.yml'"
-check "keel.yml from init passes .keel/schema.json" "validate_keel_schema '$d'"
-check "the CI step runs keel-stack plan --fail-on drift for this service" "grep -q 'plan --config \"\$CONFIG\" --service \"\$SERVICE\" --fail-on drift' '$ks' && grep -q 'SERVICE: \"keel-stack-plan\"' '$ks' && grep -q 'KEEL_STACK_REF: \"v0.4.0\"' '$ks'"
-lint_output "$d"
-out=$(cd "$d" && keel status)
-check "status is in sync right after init" "grep -q 'in sync with keel.yml' <<<\"\$out\""
-commit_all "$d"
-
-# The plan step with a stand-in keel-stack (no provider is contacted)
-plan_dir="$work/fake-runner"; mkdir -p "$plan_dir/keel-stack/bin"
-cat > "$plan_dir/keel-stack/bin/keel-stack" <<'SH'
-#!/usr/bin/env bash
-echo "$*" > "$RUNNER_TEMP/args"
-[ "${FAKE_DRIFT:-}" = 1 ] && { echo "~ 修改 drift"; exit 1; }
-exit 0
-SH
-chmod +x "$plan_dir/keel-stack/bin/keel-stack"
-python3 - "$ks" > "$work/plan-step.sh" <<'PY'
+for pr in feishu-alerts slack-alerts production-service; do
+  cp "$d/keel.yml" "$work/keel.yml.saved"
+  python3 - "$d/keel.yml" "$pr" <<'PY'
 import sys, yaml
-steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["plan"]["steps"]
-print(next(s["run"] for s in steps if s.get("name") == "keel-stack plan --fail-on drift"))
-PY
-python3 - "$ks" > "$work/install-step.sh" <<'PY'
-import sys, yaml
-steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["plan"]["steps"]
-print(next(s["run"] for s in steps if s.get("name") == "Install keel-stack"))
-PY
-check "install step stops with a clear error without KEEL_STACK_TOKEN (keel-stack is private)" \
-  "out=\$(RUNNER_TEMP='$work' KEEL_STACK_REF=v0.4.0 KEEL_STACK_TOKEN= bash -e '$work/install-step.sh' 2>&1); [ \$? -ne 0 ] && grep -q 'KEEL_STACK_TOKEN is not set' <<<\"\$out\""
-check "generated workflow states the private-repository prerequisite" "grep -q 'PREREQUISITE: keel-stack (brizenchi/keel-stack) is a private repository' '$ks'"
-run_plan() { (cd "$d" && env RUNNER_TEMP="$plan_dir" CONFIG=stack.yml SERVICE=keel-stack-plan HEALTH_FILE=ops/health.yml "$@" bash -e "$work/plan-step.sh" >/dev/null 2>&1); }
-check "plan step fails with a clear error when stack.yml is missing" "! run_plan"
-printf 'version: 1\nname: acme\n' > "$d/stack.yml"
-check "plan step passes when keel-stack reports no drift" "run_plan && [ \"\$(cat '$plan_dir/args')\" = 'plan --config stack.yml --service keel-stack-plan --fail-on drift' ]"
-check "plan step fails when keel-stack reports drift" "! run_plan FAKE_DRIFT=1"
-rm -f "$d/stack.yml"
-
-# A keel.yml switch without ref also pins keel-stack v0.4.0
-python3 - "$d/keel.yml" <<'PY'
-import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); del cfg["service"]["keel_stack"]["ref"]
+cfg = yaml.safe_load(open(sys.argv[1])); cfg["presets"] = list(cfg.get("presets") or []) + [sys.argv[2]]
 open(sys.argv[1], "w").write(yaml.safe_dump(cfg, sort_keys=False))
 PY
-(cd "$d" && keel sync >/dev/null)
-check "keel_stack without ref installs keel-stack v0.4.0" "grep -q 'KEEL_STACK_REF: \"v0.4.0\"' '$ks'"
-commit_all "$d"
+  out=$(cd "$d" && keel check --only schema 2>&1 || true)
+  check "keel check rejects preset $pr as removed in v3" "grep -q \"preset '$pr' was removed in keel v3\" <<<\"\$out\""
+  cp "$work/keel.yml.saved" "$d/keel.yml"
+done
+cp "$d/keel.yml" "$work/keel.yml.saved"
+python3 - "$d/keel.yml" <<'PY'
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1])); cfg["components"] = list(cfg.get("components") or []) + ["probes"]
+open(sys.argv[1], "w").write(yaml.safe_dump(cfg, sort_keys=False))
+PY
+out=$(cd "$d" && keel check --only schema 2>&1 || true)
+check "keel check rejects component probes as removed in v3" "grep -q \"component 'probes' was removed in keel v3\" <<<\"\$out\""
+check "keel sync refuses a keel.yml with removed settings" "! (cd '$d' && keel sync >/dev/null 2>&1)"
+cp "$work/keel.yml.saved" "$d/keel.yml"
+printf 'notify: {provider: feishu}\n' >> "$d/keel.yml"
+out=$(cd "$d" && keel check --only schema 2>&1 || true)
+check "the notify error points to keel-stack" "grep -q 'keel-stack' <<<\"\$out\" && grep -q 'workflow_run' <<<\"\$out\""
+cp "$work/keel.yml.saved" "$d/keel.yml"
+for flag in --probes --heartbeat; do
+  out=$(cd "$d" && keel check $flag 2>&1 || true)
+  check "keel check $flag is rejected as removed in v3" "grep -q 'removed in keel v3' <<<\"\$out\""
+done
+out=$(cd "$d" && keel check --only probes 2>&1 || true)
+check "keel check --only probes is rejected as removed in v3" "grep -q 'removed in keel v3' <<<\"\$out\""
+check "keel check still passes on the clean keel.yml" "(cd '$d' && keel check --only schema >/dev/null 2>&1)"
 
-# Switch it off in keel.yml
-sed -i.bak 's/plan_in_ci: true/plan_in_ci: false/' "$d/keel.yml" && rm "$d/keel.yml.bak"
-(cd "$d" && keel sync >/dev/null)
-check "plan_in_ci: false removes keel-stack-plan.yml on keel sync" "[ ! -e '$ks' ] && [ -f '$d/ops/health.yml' ]"
-cp "$d/keel.yml" "$work/ks.saved"
-sed -i.bak 's/plan_in_ci: false/plan_in_ci: maybe/' "$d/keel.yml" && rm "$d/keel.yml.bak"
-check "keel check rejects an invalid keel_stack block" "! (cd '$d' && keel check --only schema >/dev/null 2>&1)"
-cp "$work/ks.saved" "$d/keel.yml"
+# ---------------------------------------------------------------- release component: semver tag + GitHub Release only
+
+echo "== release component (tag + GitHub Release, no deploy / verify / notify)"
+d=$(new_repo reltest)
+(cd "$d" && keel init --defaults -- --data 'components=["ci","release"]' >/dev/null)
+rel="$d/.github/workflows/release.yml"
+check "release component renders release.yml" "[ -f '$rel' ]"
+check "release.yml only has plan and promote jobs" "python3 -c 'import yaml,sys; j=yaml.safe_load(open(sys.argv[1]))[\"jobs\"]; assert sorted(j)==[\"plan\",\"promote\"], sorted(j)' '$rel'"
+check "release.yml has no deploy, post-deploy, rollback, Sentry, Grafana or notify steps" "! grep -v '^#' '$rel' | grep -qiE 'deploy|rollback|sentry|grafana|notify'"
+check "release.yml tags and publishes a GitHub Release" "grep -q 'git tag -a' '$rel' && grep -q 'release create' '$rel'"
+semver_script="$work/semver.py"
+extract_workflow_python "$rel" "Compute and verify monotonic version" > "$semver_script"
+semver_repo="$work/semver-repo"; mkdir -p "$semver_repo"
+(cd "$semver_repo" && git init -q && gitc commit -q --allow-empty -m init && git tag v1.3.2)
+check "release plan computes the next minor version" \
+  "(cd '$semver_repo' && : > out && GITHUB_OUTPUT=out KIND=minor DRY_RUN=true python3 '$semver_script' >/dev/null && grep -qx 'version=v1.4.0' out && grep -qx 'previous_version=v1.3.2' out)"
+check "release plan computes the next rc" \
+  "(cd '$semver_repo' && : > out && GITHUB_OUTPUT=out KIND=rc DRY_RUN=true python3 '$semver_script' >/dev/null && grep -qx 'version=v1.3.3-rc.1' out)"
+lint_output "$d"
 
 # ---------------------------------------------------------------- pr-contract, guard.sh, ci-guards
 
@@ -887,229 +663,6 @@ YAML
 check "ci-guards rejects PR runner job missing timeout-minutes" \
   "! MAX_TIMEOUT=60 WORKFLOWS_DIR='$bad_wf' python3 '$guards_script' >/dev/null"
 
-# ---------------------------------------------------------------- probes, post-deploy-verify & reliable notifications
-
-echo "== probes, post-deploy-verify & reliable notify (retries, Feishu code!=0, HMAC, fallback)"
-srv_port_file="$work/srv.port"
-python3 - "$srv_port_file" <<'PY' &
-import base64, hashlib, hmac, http.server, json, socketserver, sys, urllib.parse
-flaky_calls = {"count": 0}
-sentry_queries: list = []
-sentry_releases: list = []
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/api/0/projects/acme/billing/issues/":
-            if self.headers.get("Authorization") != "Bearer sentry-token":
-                self.send_response(401); self.end_headers(); self.wfile.write(b'{"detail":"Invalid token"}'); return
-            q = urllib.parse.parse_qs(parsed.query).get("query", [""])[0]
-            sentry_queries.append(q)
-            if 'firstRelease:"v9.9.9"' in q:
-                self.send_response(400); self.end_headers(); self.wfile.write(b'{"detail":"Release does not exist"}'); return
-            issues = []
-            if 'firstRelease:"v1.0.1"' in q and "is:unresolved" in q:
-                issues = [{"title": "TypeError: x is undefined", "permalink": "https://sentry.example/1"},
-                          {"title": "KeyError: plan", "permalink": "https://sentry.example/2"}]
-            if "server_name:" in q and 'server_name:"billing-api"' not in q:
-                issues = []
-            body = json.dumps(issues).encode()
-            self.send_response(200); self.send_header("X-Hits", str(len(issues))); self.end_headers(); self.wfile.write(body)
-        elif parsed.path == "/_sentry/last":
-            self.send_response(200); self.end_headers()
-            self.wfile.write(json.dumps({"queries": sentry_queries, "releases": sentry_releases}).encode())
-        elif parsed.path in ("/healthz", "/readyz"):
-            self.send_response(200); self.end_headers(); self.wfile.write(b'{"status":"ok"}')
-        elif parsed.path == "/api/v1/query":
-            q = urllib.parse.parse_qs(parsed.query).get("query", [""])[0]
-            if q == "low_err":
-                self.send_response(200); self.end_headers()
-                self.wfile.write(b'{"status":"success","data":{"resultType":"vector","result":[{"metric":{"service":"api"},"value":[1700000000,"0.01"]}]}}')
-            elif q == "high_err":
-                self.send_response(200); self.end_headers()
-                self.wfile.write(b'{"status":"success","data":{"resultType":"vector","result":[{"metric":{"service":"api"},"value":[1700000000,"0.12"]}]}}')
-            elif q == "empty_cold":
-                self.send_response(200); self.end_headers()
-                self.wfile.write(b'{"status":"success","data":{"resultType":"vector","result":[]}}')
-            elif q == "auth_check":
-                if self.headers.get("Authorization") == "Bearer secret-prom-token":
-                    self.send_response(200); self.end_headers()
-                    self.wfile.write(b'{"status":"success","data":{"resultType":"scalar","result":[1700000000,"0.0"]}}')
-                else:
-                    self.send_response(401); self.end_headers(); self.wfile.write(b'unauthorized')
-            else:
-                self.send_response(400); self.end_headers(); self.wfile.write(b'{"status":"error","error":"bad query"}')
-        else:
-            self.send_response(503); self.end_headers(); self.wfile.write(b'{"status":"down"}')
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(length).decode("utf-8", errors="replace")
-        data = json.loads(raw) if raw.strip() else {}
-        if self.path == "/api/0/organizations/acme/releases/":
-            ok = self.headers.get("Authorization") == "Bearer sentry-token"
-            if ok:
-                sentry_releases.append(data)
-            self.send_response(201 if ok else 401); self.end_headers(); self.wfile.write(raw.encode() if ok else b"{}")
-            return
-        if self.path == "/feishu-signed":
-            ts = str(data.get("timestamp", ""))
-            sig = str(data.get("sign", ""))
-            expected = base64.b64encode(hmac.new(f"{ts}\ntest-secret".encode(), b"", digestmod=hashlib.sha256).digest()).decode()
-            if ts and sig == expected:
-                self.send_response(200); self.end_headers(); self.wfile.write(b'{"StatusCode":0,"StatusMessage":"success"}')
-            else:
-                self.send_response(200); self.end_headers(); self.wfile.write(b'{"code":19021,"msg":"sign match fail"}')
-        elif self.path == "/feishu-bad":
-            self.send_response(200); self.end_headers(); self.wfile.write(b'{"code":19024,"msg":"Key Words Not Found"}')
-        elif self.path == "/flaky":
-            flaky_calls["count"] += 1
-            if flaky_calls["count"] < 3:
-                self.send_response(503); self.end_headers(); self.wfile.write(b'unavailable')
-            else:
-                self.send_response(200); self.end_headers(); self.wfile.write(b'{"code":0,"msg":"recovered"}')
-        elif self.path == "/fallback":
-            self.send_response(200); self.end_headers(); self.wfile.write(b'{"code":0,"msg":"fallback ok"}')
-        else:
-            self.send_response(404); self.end_headers()
-    def log_message(self, *args): pass
-srv = socketserver.TCPServer(("127.0.0.1", 0), H)
-open(sys.argv[1], "w").write(str(srv.server_address[1]))
-srv.serve_forever()
-PY
-srv_pid=$!
-trap 'kill "$srv_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$srv_port_file" ] && break; sleep 0.1; done
-srv_port=$(cat "$srv_port_file")
-
-pdv_script="$work/post_deploy_verify.py"
-extract_workflow_python "$repo/.github/workflows/post-deploy-verify.yml" "HTTP health probe" > "$pdv_script"
-check "post-deploy-verify passes on healthy /healthz and /readyz" \
-  "HEALTH_URL='http://127.0.0.1:$srv_port/healthz' READY_URL='http://127.0.0.1:$srv_port/readyz' EXPECT_STATUS=200 EXPECT_BODY='\"status\":\"ok\"' MAX_LATENCY_MS=5000 TIMEOUT_SECONDS=5 RETRIES=1 RETRY_INTERVAL=0 python3 '$pdv_script' >/dev/null"
-check "post-deploy-verify fails on unhealthy endpoint" \
-  "! HEALTH_URL='http://127.0.0.1:$srv_port/down' EXPECT_STATUS=200 EXPECT_BODY='' MAX_LATENCY_MS=5000 TIMEOUT_SECONDS=5 RETRIES=1 RETRY_INTERVAL=0 python3 '$pdv_script' >/dev/null"
-
-promql_script="$work/promql_verify.py"
-extract_workflow_python "$repo/.github/workflows/post-deploy-verify.yml" "PromQL post-deploy verification" > "$promql_script"
-check "post-deploy-verify PromQL passes when value <= max" \
-  "PROMQL_URL='http://127.0.0.1:$srv_port' PROMQL_QUERY='low_err' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
-check "post-deploy-verify PromQL fails when value > max" \
-  "! PROMQL_URL='http://127.0.0.1:$srv_port' PROMQL_QUERY='high_err' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
-check "post-deploy-verify PromQL passes on empty result (cold service)" \
-  "PROMQL_URL='http://127.0.0.1:$srv_port' PROMQL_QUERY='empty_cold' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
-check "post-deploy-verify PromQL sends Bearer token when configured" \
-  "PROMQL_URL='http://127.0.0.1:$srv_port/api/v1/query' PROMQL_QUERY='auth_check' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 PROMQL_TOKEN='secret-prom-token' TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
-check "post-deploy-verify PromQL fails without required Bearer token" \
-  "! PROMQL_URL='http://127.0.0.1:$srv_port/api/v1/query' PROMQL_QUERY='auth_check' PROMQL_MAX_VALUE=0.05 PROMQL_WAIT_SECONDS=0 TIMEOUT_SECONDS=5 python3 '$promql_script' >/dev/null"
-
-# Managed mode: Sentry new-issue gate (Sentry API mocked locally)
-sentry_script="$work/sentry_gate.py"
-extract_workflow_python "$repo/.github/workflows/post-deploy-verify.yml" "Sentry new-issue gate" > "$sentry_script"
-sentry_gate() { # sentry_gate <release> <max-new> [extra env...]
-  local rel=$1 max=$2; shift 2
-  env SENTRY_URL="http://127.0.0.1:$srv_port" SENTRY_ORG=acme SENTRY_PROJECT=billing SENTRY_RELEASE="$rel" \
-    SENTRY_MAX_NEW_ISSUES="$max" SENTRY_WINDOW_MINUTES=0 SENTRY_POLL_SECONDS=1 SENTRY_AUTH_TOKEN=sentry-token \
-    TIMEOUT_SECONDS=5 "$@" python3 "$sentry_script" >/dev/null 2>&1
-}
-check "Sentry gate passes when the release added no new issues" "sentry_gate v1.0.0 0"
-check "Sentry gate fails (-> rollback) when new issues exceed the threshold" "! sentry_gate v1.0.1 0"
-check "Sentry gate passes when new issues are within the threshold" "sentry_gate v1.0.1 2"
-check "Sentry gate filters by tag when several services share a project" "sentry_gate v1.0.1 0 SENTRY_TAG_KEY=server_name SENTRY_TAG_VALUE=worker && ! sentry_gate v1.0.1 0 SENTRY_TAG_KEY=server_name SENTRY_TAG_VALUE=billing-api"
-check "Sentry gate fails on a rejected token" "! sentry_gate v1.0.0 0 SENTRY_AUTH_TOKEN=wrong"
-check "Sentry gate fails when Sentry cannot be read during the window" "! sentry_gate v9.9.9 0"
-check "Sentry gate queries unresolved issues first seen in the release" \
-  "curl -s 'http://127.0.0.1:$srv_port/_sentry/last' | python3 -c 'import json,sys; q=json.load(sys.stdin)[\"queries\"]; assert any(x.startswith(\"is:unresolved firstRelease:\\\"v1.0.1\\\"\") for x in q), q'"
-check "Sentry gate watches for the configured window before passing" \
-  "start=\$(date +%s); sentry_gate v1.0.0 0 SENTRY_WINDOW_MINUTES=0.05 && [ \$((\$(date +%s) - start)) -ge 2 ]"
-
-# The plan job names the Sentry release <service>@<version> (no leading v)
-semver_script="$work/semver.py"
-extract_workflow_python "$work/release-sentry.yml" "Compute and verify monotonic version" > "$semver_script"
-semver_repo="$work/semver-repo"; mkdir -p "$semver_repo"
-(cd "$semver_repo" && git init -q && gitc commit -q --allow-empty -m init && git tag v1.3.2)
-check "plan job names the Sentry release <service>@<version>" \
-  "(cd '$semver_repo' && : > out && GITHUB_OUTPUT=out KIND=minor DRY_RUN=true SERVICE_NAME=billing-api python3 '$semver_script' >/dev/null && grep -qx 'sentry_release=billing-api@1.4.0' out && grep -qx 'version=v1.4.0' out)"
-check "release.yml passes the Sentry release name to registration, the gate and the deploy webhook" \
-  "[ \$(grep -c 'needs.plan.outputs.sentry_release' '$work/release-sentry.yml') -ge 3 ] && grep -q 'SERVICE_NAME: \"billing-api\"' '$work/release-sentry.yml'"
-
-# Release registration uses the keel.yml project (same as health.yml) and reaches the mocked Sentry
-register_script="$work/sentry_register.py"
-extract_workflow_python "$work/release-sentry.yml" "Register Sentry / GlitchTip release" > "$register_script"
-check "release registers the Sentry release in the health.yml project" \
-  "SENTRY_URL='http://127.0.0.1:$srv_port' SENTRY_ORG=acme SENTRY_PROJECT=billing SENTRY_AUTH_TOKEN=sentry-token SENTRY_RELEASE=billing-api@1.0.0 REPO=acme/billing-api FULL_SHA=abc123 python3 '$register_script' >/dev/null && curl -s 'http://127.0.0.1:$srv_port/_sentry/last' | python3 -c 'import json,sys; r=json.load(sys.stdin)[\"releases\"][-1]; assert r[\"projects\"]==[\"billing\"] and r[\"version\"]==\"billing-api@1.0.0\" and r[\"dateReleased\"], r'"
-
-d=$(new_repo probetest)
-(cd "$d" && keel init --preset feishu-alerts,production-service >/dev/null); commit_all "$d"
-cat > "$d/keel.yml" <<YAML
-version: 1
-presets: [feishu-alerts, production-service]
-github:
-  repo: acme/probetest
-  branch: main
-notify:
-  provider: feishu
-  on_main_fail: p0_prod
-  routes:
-    p0_prod: ALERT_WEBHOOK_P0_PROD
-    ext_api: ALERT_WEBHOOK_EXT_API
-    heartbeat: ALERT_WEBHOOK_HEARTBEAT
-probes:
-  repeat_alert_minutes: 60
-  endpoints:
-    - name: local-ok
-      url: http://127.0.0.1:${srv_port}/healthz
-      expect_status: [200]
-      expect_body: '"status":"ok"'
-      timeout_ms: 2000
-      severity: P0
-      route: p0_prod
-  vendors:
-    - name: local-down
-      url: http://127.0.0.1:${srv_port}/down
-      expect_status: [200]
-      timeout_ms: 2000
-      severity: P2
-      route: ext_api
-YAML
-
-out=$(cd "$d" && keel check --probes --dry-run 2>&1 || true)
-check "keel check --probes --dry-run reports OK+FAIL and previews Feishu card" \
-  "grep -q 'OK   \[endpoint\] local-ok' <<<\"\$out\" && grep -q 'FAIL \[vendor\] local-down' <<<\"\$out\" && grep -q '\"msg_type\": \"interactive\"' <<<\"\$out\""
-
-state_file="$d/.keel/probe-state.json"
-out1=$(cd "$d" && keel check --probes --state "$state_file" 2>&1 || true)
-check "first failure triggers FIRING alert" "grep -q 'skip alert: route .ext_api.' <<<\"\$out1\""
-out2=$(cd "$d" && keel check --probes --state "$state_file" 2>&1 || true)
-check "immediate repeat failure suppresses duplicate alert" "! grep -q 'skip alert: route .ext_api.' <<<\"\$out2\""
-sed -i.bak 's#/down#/healthz#' "$d/keel.yml" && rm "$d/keel.yml.bak"
-out3=$(cd "$d" && keel check --probes --state "$state_file" --dry-run --heartbeat 2>&1)
-check "recovery triggers RESOLVED and heartbeat uses heartbeat route" \
-  "grep -q '\[RESOLVED\] local-down' <<<\"\$out3\" && grep -q 'route=heartbeat' <<<\"\$out3\""
-
-notify_script="$work/notify_check.py"
-extract_workflow_python "$repo/.github/workflows/notify.yml" "Deliver reliable notification" > "$notify_script"
-summary_file="$work/step_summary.md"
-
-check "notify.yml rejects Feishu HTTP 200 with code!=0" \
-  "! PROVIDER=feishu TITLE='t' MESSAGE='m' SEVERITY=P0 EVENT=test COLOR=red RETRIES=2 RETRY_DELAY=0 FAIL_ON_ERROR=true WEBHOOK_URL='http://127.0.0.1:$srv_port/feishu-bad' python3 '$notify_script' >/dev/null"
-check "notify.yml retries 503 and succeeds on 3rd attempt" \
-  "GITHUB_STEP_SUMMARY='$summary_file' PROVIDER=feishu TITLE='t' MESSAGE='m' SEVERITY=P0 EVENT=test COLOR=red RETRIES=3 RETRY_DELAY=0 FAIL_ON_ERROR=true WEBHOOK_URL='http://127.0.0.1:$srv_port/flaky' python3 '$notify_script' >/dev/null"
-check "notify.yml writes delivery receipt to GITHUB_STEP_SUMMARY" "grep -q 'Notification Delivery Receipt' '$summary_file'"
-check "notify.yml validates Feishu HMAC-SHA256 signature" \
-  "PROVIDER=feishu TITLE='t' MESSAGE='m' SEVERITY=P0 EVENT=test COLOR=red RETRIES=1 RETRY_DELAY=0 FAIL_ON_ERROR=true WEBHOOK_URL='http://127.0.0.1:$srv_port/feishu-signed' FEISHU_SIGN_SECRET='test-secret' python3 '$notify_script' >/dev/null"
-check "notify.yml fails over to fallback webhook" \
-  "PROVIDER=feishu TITLE='t' MESSAGE='m' SEVERITY=P0 EVENT=test COLOR=red RETRIES=1 RETRY_DELAY=0 FAIL_ON_ERROR=true WEBHOOK_URL='http://127.0.0.1:$srv_port/feishu-bad' FALLBACK_WEBHOOK_URL='http://127.0.0.1:$srv_port/fallback' python3 '$notify_script' >/dev/null"
-
-out=$(cd "$d" && FEISHU_SIGN_SECRET=test-secret keel notify-test --route p0_prod --dry-run)
-check "keel notify-test --dry-run prints signed Feishu card" \
-  "grep -q '\"sign\":' <<<\"\$out\" && grep -q '\"msg_type\": \"interactive\"' <<<\"\$out\""
-check "keel notify-test delivers to signed Feishu endpoint" \
-  "(cd '$d' && ALERT_WEBHOOK_P0_PROD='http://127.0.0.1:$srv_port/feishu-signed' FEISHU_SIGN_SECRET='test-secret' keel notify-test --route p0_prod --retry-delay 0 >/dev/null)"
-check "keel notify-test rejects Feishu code!=0 without fallback" \
-  "! (cd '$d' && ALERT_WEBHOOK_P0_PROD='http://127.0.0.1:$srv_port/feishu-bad' keel notify-test --route p0_prod --retry-delay 0 >/dev/null 2>&1)"
-check "keel notify-test fails over to ALERT_WEBHOOK_FALLBACK" \
-  "(cd '$d' && ALERT_WEBHOOK_P0_PROD='http://127.0.0.1:$srv_port/feishu-bad' ALERT_WEBHOOK_FALLBACK='http://127.0.0.1:$srv_port/fallback' keel notify-test --route p0_prod --retry-delay 0 >/dev/null)"
-
-kill "$srv_pid" 2>/dev/null || true
-
 # ---------------------------------------------------------------- compatibility commands
 
 echo "== compatibility: enable / disable / set / add / remove"
@@ -1135,7 +688,7 @@ lint_output "$d"
 
 echo "== update: preserves keel.yml, baselines.txt, local edits, and upgrades v2.1.2 repos"
 d=$(new_repo upd)
-(cd "$d" && keel init --preset go-backend,feishu-alerts >/dev/null); commit_all "$d"
+(cd "$d" && keel init --preset go-backend >/dev/null); commit_all "$d"
 printf '\n- Local rule: services talk through the gateway only.\n' >> "$d/AGENTS.md"
 printf '\nProject owned text.\n' >> "$d/docs/standards/PROJECT.md"
 printf '\n<!-- Custom architecture map note -->\n' >> "$d/docs/ARCHITECTURE_MAP.md"
@@ -1144,6 +697,14 @@ printf 'rule|logging-contract-go|pkg/a.go|deadbeef1234#1\n' >> "$d/.keel/baselin
 sed -i.bak 's/aim for under 400 changed lines/aim for under 300 changed lines/' "$d/docs/standards/GIT_WORKFLOW.md" && rm "$d/docs/standards/GIT_WORKFLOW.md.bak"
 # Simulate older v2.x answers missing backend
 sed -i.bak '/^backend: /d' "$d/.keel/answers.yml" && rm "$d/.keel/answers.yml.bak"
+# Simulate files keel v2 generated for notifications / production checks, plus a hand-written one
+printf '# Generated by keel (https://github.com/brizenchi/keel).\nname: probes\n' > "$d/.github/workflows/probes.yml"
+printf '# Generated by keel (https://github.com/brizenchi/keel).\nname: keel-stack-plan\n' > "$d/.github/workflows/keel-stack-plan.yml"
+mkdir -p "$d/ops"
+printf '# Generated by keel from keel.yml. Do not edit by hand.\nversion: 1\n' > "$d/ops/health.yml"
+printf '# Generated by keel from keel.yml (`service.slo`). Do not edit by hand; run `keel sync`.\ngroups: []\n' > "$d/ops/keel-alert-rules.yml"
+printf 'name: notify\n# our own workflow, not generated by keel\n' > "$d/.github/workflows/notify.yml"
+printf 'notify:\n  provider: feishu\n' >> "$d/keel.yml"
 commit_all "$d"
 
 gw="$work/tpl/template/[% if 'docs' in components %]docs[% endif %]/standards/GIT_WORKFLOW.md.jinja"
@@ -1154,10 +715,15 @@ printf '# upstream baseline line\n' >> "$work/tpl/template/.keel/baselines.txt"
 cli="$work/tpl/template/.keel/bin/keel"
 { head -1 "$cli"; printf '# %s\n' "padding that shifts every byte offset in the file" "$(printf 'x%.0s' $(seq 1 200))"; tail -n +2 "$cli"; } > "$cli.new"
 mv "$cli.new" "$cli"; chmod +x "$cli"
-(cd "$work/tpl" && git add -A && gitc commit -qm v2.1 && git tag v2.1.0)
+(cd "$work/tpl" && git add -A && gitc commit -qm v3.1 && git tag v3.1.0)
 
-out=$(cd "$d" && keel status); check "status sees the new release" "grep -q 'v2.1.0 available' <<<\"\$out\""
-check "update with project's own CLI exits cleanly" "(cd '$d' && '$test_bash' .keel/bin/keel update >/dev/null 2>&1)"
+out=$(cd "$d" && keel status); check "status sees the new release" "grep -q 'v3.1.0 available' <<<\"\$out\""
+upd_out=$(cd "$d" && "$test_bash" .keel/bin/keel update 2>&1) && upd_rc=0 || upd_rc=$?
+check "update with project's own CLI exits cleanly" "[ $upd_rc = 0 ]"
+check "update removes files keel v2 generated (probes, keel-stack plan, health.yml, alert rules) and lists them" \
+  "[ ! -e '$d/.github/workflows/probes.yml' ] && [ ! -e '$d/.github/workflows/keel-stack-plan.yml' ] && [ ! -e '$d/ops/health.yml' ] && [ ! -e '$d/ops/keel-alert-rules.yml' ] && grep -q '.github/workflows/probes.yml' <<<\"\$upd_out\" && grep -q 'ops/health.yml' <<<\"\$upd_out\""
+check "update keeps a hand-written notify.yml (no keel header)" "grep -q 'our own workflow' '$d/.github/workflows/notify.yml'"
+check "update warns about keel.yml settings removed in v3" "grep -q \"removed in keel v3: 'notify:'\" <<<\"\$upd_out\""
 check "AGENTS.md project rule kept" "grep -q 'Local rule: services talk through the gateway only.' '$d/AGENTS.md'"
 check "local doc edit kept" "grep -q 'aim for under 300 changed lines' '$d/docs/standards/GIT_WORKFLOW.md'"
 check "upstream doc change applied" "grep -q 'Do not ever force-push \`main\`' '$d/docs/standards/GIT_WORKFLOW.md'"
@@ -1165,7 +731,7 @@ check "answers without backend keep backend docs" "[ -f '$d/docs/standards/API_S
 check "PROJECT.md untouched" "grep -q 'Project owned text.' '$d/docs/standards/PROJECT.md' && ! grep -q 'New upstream paragraph.' '$d/docs/standards/PROJECT.md'"
 check "keel.yml untouched" "grep -q 'custom user comment in keel.yml' '$d/keel.yml' && ! grep -q 'upstream keel.yml line' '$d/keel.yml'"
 check "baselines.txt untouched" "grep -q 'deadbeef1234#1' '$d/.keel/baselines.txt' && ! grep -q 'upstream baseline line' '$d/.keel/baselines.txt'"
-check "answers record v2.1.0" "grep -q '_commit: v2.1.0' '$d/.keel/answers.yml'"
+check "answers record v3.1.0" "grep -q '_commit: v3.1.0' '$d/.keel/answers.yml'"
 check "the project's CLI was updated" "grep -q 'padding that shifts' '$d/.keel/bin/keel'"
 
 # ---------------------------------------------------------------- install

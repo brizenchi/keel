@@ -20,11 +20,12 @@ List one or more presets under `presets:` in `keel.yml` (or pass `--preset` to
 | `docker-service` | Multi-stage Dockerfile static checks: final stage requires `HEALTHCHECK` (not `NONE`) and non-root `USER` |
 | `observability` | Blocks high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `trace_id`, `session_id`, `email`, `raw_url`) in Metrics labels + enforces structured logging |
 | `strict-pr` | Enables `issue-templates`, `pr-contract`, and `github.require_issue: true` |
-| `feishu-alerts` | Sets `notify.provider: feishu`, `on_main_fail: p0_prod`, and 5 standard route slots (`p0_prod`, `release_git`, `data_pipeline`, `db_errors`, `ext_api`) + `heartbeat` |
-| `slack-alerts` | Same alert routing with `notify.provider: slack` |
-| `production-service` | Enables opt-in `release` and `probes` components |
 
 ## `keel.yml` reference
+
+The `notify`, `probes`, `service` and `release` sections were removed in keel 3.0
+(notifications and production checks belong to keel-stack). `keel check` reports
+them as errors so they are not silently ignored.
 
 | Section | Key fields | Meaning |
 | --- | --- | --- |
@@ -37,10 +38,6 @@ List one or more presets under `presets:` in `keel.yml` (or pass `--preset` to
 | `actions` | map `<name>: {run \| uses, dir?, paths?, required?, timeout?}` | Extra GitHub Actions rendered as `action-<name>` and wired into `verify` (`required: false` reports status without blocking merge) |
 | `architecture` | `exclude`, `modules: [{path, owner?, summary?}]`, `forbid: [{id, from, import, reason?, enabled?}]` | Static Go/TS/JS/Python import boundary checks and `<path>/AGENTS.md` module guides |
 | `rules` | map `<id>: {type, enabled?, check?, pattern?, include?, exclude?, when?, require?, allow?, reason?}` | Extensible constraints (`pattern`, `path-immutable`, `co-change`, `root-guard`, `dockerfile`) merged over presets; set `{ enabled: false }` to turn off a preset rule |
-| `release` | `health_url`, `expect_status`, `expect_body`, `smoke_cmd` | Default post-deploy verification settings for `.github/workflows/release.yml` (overridable via GitHub Repository Variables) |
-| `service` | `name`, `namespace`, `kind`, `tier`, `level`, `owner`, `runbook`, `base_url`, `health_path`, `ready_path`, `probes`, `alert_route`, `providers`, `objectives`, `dependencies`, `heartbeats`, `context`, `health_file`, `slo`, `observability` | The service itself. `keel sync` generates keel-stack's `health.yml` from it (default `ops/health.yml`); the release workflow reads it for post-deploy checks. `slo` + `observability.export_alert_rules` keep the optional self-hosted PromQL alerts. See [service-health.md](service-health.md) |
-| `notify` | `provider`, `on_main_fail`, `retries`, `retry_delay_seconds`, `routes` | Reliable webhook delivery (`feishu` \| `slack` \| `webhook`), default-branch failure route, and secret env mappings |
-| `probes` | `repeat_alert_minutes`, `endpoints`, `vendors` | Declarative synthetic probes (Dead-Man's-Switch with `keel-stack`, or standalone external uptime probes) |
 
 ## Per-language options (`languages:`)
 
