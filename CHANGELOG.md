@@ -7,6 +7,8 @@ reusable-workflow inputs are the public API.
 
 ## [Unreleased]
 
+## [3.0.0] — 2026-12-24
+
 keel 3.0 is the **code review layer** only: whether a pull request can merge.
 Sending notifications and watching production moved to keel-stack. This is a
 breaking release; the `v2` branch stays frozen at 2.3.0 for projects that have
@@ -236,7 +238,8 @@ Released as **dev-standards**.
 - Reusable workflows: `pr-title`, `secrets`, `go`, `node`, `python`.
 - `install.sh` one-command installer.
 
-[Unreleased]: https://github.com/brizenchi/keel/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/brizenchi/keel/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/brizenchi/keel/compare/v2.3.0...v3.0.0
 [2.3.0]: https://github.com/brizenchi/keel/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/brizenchi/keel/compare/v2.1.2...v2.2.0
 [2.1.2]: https://github.com/brizenchi/keel/compare/v2.1.1...v2.1.2
