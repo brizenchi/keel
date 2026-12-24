@@ -8,7 +8,7 @@ diff; enabling it regenerates them.
 | --- | --- | --- | --- |
 | `docs` | `docs/standards/*.md`, `docs/ARCHITECTURE_MAP.md` | on | Shared engineering standards plus project-owned `PROJECT.md` and `ARCHITECTURE_MAP.md` (< 50 lines). |
 | `backend` | `API_STANDARD.md`, `DATABASE.md`, `INCIDENT_RESPONSE.md`, backend rules in `AGENTS.md` / PR template | on | Toggle via `backend: true/false` in `keel.yml` (or `go-backend` / `python-service` presets). |
-| `ci` | language jobs, `ci-guards`, `actions`, `verify` gate, and `notify-failure` in `.github/workflows/keel.yml` | on | Single `verify` gate + draft skipping + custom actions + default-branch CI failure alerts. |
+| `ci` | language jobs, `ci-guards`, `actions` and the `verify` gate in `.github/workflows/keel.yml` | on | Single `verify` gate + draft skipping + custom actions. Main-branch failure notifications come from keel-stack (GitHub `workflow_run` webhooks). |
 | `commit-lint` | `commits` job in `keel.yml` | on | Checks PR titles follow Conventional Commits. |
 | `pr-contract` | `pr-contract` job in `keel.yml` | on | Validates required PR body sections (`What and why`, `Impact and risk`) and optional linked issue (`github.require_issue: true`). |
 | `secrets` | `.gitleaks.toml`, `secrets` job in `keel.yml`, gitleaks hook in `lefthook.yml` | on | Full-history secret scanning. |
@@ -24,8 +24,7 @@ diff; enabling it regenerates them.
 | `editorconfig` | `.editorconfig` | on | |
 | `gitignore` | `.gitignore` | on | Only written when the project has none. |
 | `ai` | `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/*` | on | Root `AGENTS.md` plus per-module `<path>/AGENTS.md` scaffolded from `architecture.modules` via `keel sync`. |
-| `release` | `.github/workflows/release.yml` | off | Enable via `production-service` preset or `components:`. Controlled `workflow_dispatch` release with monotonic semver, post-deploy verify (health endpoints + new Sentry issues in managed mode, optional PromQL), automatic rollback + P0 alerts, Sentry / GlitchTip release registration in the health.yml project, and optional Grafana annotations. |
-| `probes` | `.github/workflows/probes.yml` | off | Enable via `production-service` preset or `components:`. Acts as an external Dead-Man's-Switch when paired with `keel-stack`, or lightweight external synthetic monitoring standalone (`probes:` in `keel.yml`). |
+| `release` | `.github/workflows/release.yml` | off | Enable via `components:`. Manual (`workflow_dispatch`) release: computes the next monotonic semantic version (rc / patch / minor / major), tags it and publishes a GitHub Release with generated notes. Deploy from the `release: published` event; keel does no deploy or post-deploy checks. |
 
 Always generated: root **`keel.yml`** (project-owned), **`.keel/schema.json`**
 (JSON Schema Draft-07), **`.keel/baselines.txt`** (unified monotonic baseline,

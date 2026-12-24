@@ -48,7 +48,7 @@ Every row says **where the rule is written** and **what enforces it**.
 [%- if backend %]
 | Incidents and postmortems | [INCIDENT_RESPONSE.md](./INCIDENT_RESPONSE.md) | postmortems in `docs/incidents/` |
 [%- endif %]
-| Deployment, observability | [PROJECT.md](./PROJECT.md) | [% if 'release' in components %]`.github/workflows/release.yml`[% endif %][% if 'release' in components and 'probes' in components %], [% endif %][% if 'probes' in components %]`keel.yml` (`probes:`) + `.github/workflows/probes.yml`[% endif %][% if 'release' not in components and 'probes' not in components %]project-specific[% endif %] |
+| Deployment, observability | [PROJECT.md](./PROJECT.md) | [% if 'release' in components %]`.github/workflows/release.yml` (tag + GitHub Release); deployment and monitoring are project-specific[% else %]project-specific[% endif %] |
 
 ## Onboarding and AI
 | Standard | Document | Enforced by |

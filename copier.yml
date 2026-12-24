@@ -1,10 +1,9 @@
-# keel — GitHub code & notification reliability for any Git repository.
+# keel — code review gates for any Git repository.
 #
 # Use the `keel` CLI rather than calling Copier directly:
 #   keel init [--preset ...]   create keel.yml and GitHub workflows
 #   keel sync [--github]       apply keel.yml changes to workflows & rulesets
-#   keel check                 validate keel.yml, architecture boundaries, rules & probes
-#   keel notify-test           end-to-end test reliable webhook delivery
+#   keel check                 validate keel.yml, architecture boundaries & rules
 #   keel update                move to a newer keel release (keeps keel.yml & baselines)
 #   keel status                installed version, presets, debt & sync drift
 #
@@ -80,7 +79,7 @@ default_branch:
 
 presets:
   type: yaml
-  help: "Built-in presets, e.g. [go-backend, docker-service, observability, feishu-alerts] (go-backend, node-web, python-service, strict-pr, feishu-alerts, slack-alerts, production-service, docker-service, observability)"
+  help: "Built-in presets, e.g. [go-backend, docker-service, observability] (go-backend, node-web, python-service, strict-pr, docker-service, observability)"
   default: "[]"
 
 components:
@@ -105,8 +104,7 @@ components:
     "editorconfig    .editorconfig": editorconfig
     "gitignore       .gitignore (only when the project has none)": gitignore
     "ai              AI assistant rules: AGENTS.md, CLAUDE.md, Claude Code hooks": ai
-    "release         controlled release workflow with post-deploy verify & rollback": release
-    "probes          scheduled synthetic probes & vendor checks (GitHub Actions)": probes
+    "release         release workflow: monotonic semver tag + GitHub Release": release
   default: '["docs", "ci", "commit-lint", "pr-contract", "secrets", "ratchets", "architecture", "hooks", "github", "pr-template", "issue-templates", "codeowners", "dependabot", "security-policy", "editorconfig", "gitignore", "ai"]'
 
 # A separate yes/no question rather than a `components` entry, so projects
@@ -197,144 +195,3 @@ ci_skip_draft:
   help: "Skip expensive build/test jobs on draft pull requests until marked ready for review"
   default: true
   when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
-
-alert_provider:
-  type: str
-  help: "Alert webhook payload format for CI failure, release notifications, and synthetic probes"
-  choices:
-    "Feishu (Lark) group webhook": feishu
-    "Slack incoming webhook": slack
-    "Generic JSON webhook": webhook
-  default: feishu
-  when: "[[ 'probes' in components or 'release' in components or 'ci' in components ]]"
-
-notify_on_main_fail:
-  type: str
-  help: "Notification route triggered when default-branch CI fails (empty disables)"
-  default: p0_prod
-  when: "[[ 'commit-lint' in components or 'pr-contract' in components or 'secrets' in components or 'ratchets' in components or 'architecture' in components or custom_actions or ('ci' in components and languages) ]]"
-
-notify_on_main_fail_secret:
-  type: str
-  help: "GitHub Secret name mapped to notify_on_main_fail"
-  default: ALERT_WEBHOOK_P0_PROD
-  when: "[[ notify_on_main_fail | default('') != '' ]]"
-
-release_health_url:
-  type: str
-  help: "Default post-deploy health URL (overridable by vars.POST_DEPLOY_HEALTH_URL)"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-release_expect_status:
-  type: str
-  help: "Default expected HTTP status code(s) for post-deploy verification"
-  default: "200"
-  when: "[[ 'release' in components ]]"
-
-release_expect_body:
-  type: str
-  help: "Default required substring in post-deploy health response body"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-release_smoke_cmd:
-  type: str
-  help: "Default post-deploy smoke shell command"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-service_name:
-  type: str
-  help: "Service name used for OTEL_SERVICE_NAME and deployment annotations"
-  default: "[[ project_name ]]"
-  when: "[[ 'release' in components ]]"
-
-release_verify_promql:
-  type: str
-  help: "Default PromQL expression evaluated during post-deploy verification"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-release_verify_max_value:
-  type: str
-  help: "Default maximum allowed value for post-deploy PromQL verification"
-  default: "0.05"
-  when: "[[ 'release' in components ]]"
-
-release_ready_url:
-  type: str
-  help: "Default post-deploy readiness URL (overridable by vars.POST_DEPLOY_READY_URL; from keel.yml service.base_url + ready_path)"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-sentry_project:
-  type: str
-  help: "Sentry project for release registration and the new-issue gate (keel.yml service.providers.errors.project, default service.name)"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-sentry_org:
-  type: str
-  help: "Sentry organization slug (keel.yml service.providers.errors.organization; empty uses SENTRY_ORG)"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-sentry_tag_key:
-  type: str
-  help: "Sentry tag that tells services sharing one project apart (keel.yml service.providers.errors.tag_key)"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-sentry_tag_value:
-  type: str
-  help: "Value of sentry_tag_key for this service"
-  default: ""
-  when: "[[ 'release' in components ]]"
-
-release_verify_sentry:
-  type: bool
-  help: "Fail post-deploy verification (and roll back) when the release adds too many new Sentry issues"
-  default: false
-  when: "[[ 'release' in components ]]"
-
-release_sentry_minutes:
-  type: str
-  help: "Minutes to watch a release for new Sentry issues after deployment (0-30)"
-  default: "10"
-  when: "[[ 'release' in components ]]"
-
-release_sentry_max_new_issues:
-  type: str
-  help: "Maximum new Sentry issues a release may introduce during the watch window"
-  default: "0"
-  when: "[[ 'release' in components ]]"
-
-keel_stack_plan:
-  type: bool
-  help: "Add a keel-stack plan --fail-on drift CI check (Sentry / Better Stack / Feishu must match keel.yml; off by default)"
-  default: false
-
-keel_stack_ref:
-  type: str
-  help: "keel-stack git tag or branch the CI check installs (default v0.4.0, the first release with health schema 1.1)"
-  default: v0.4.0
-  when: "[[ keel_stack_plan ]]"
-
-keel_stack_config:
-  type: str
-  help: "Path of keel-stack's stack.yml in this repository"
-  default: stack.yml
-  when: "[[ keel_stack_plan ]]"
-
-keel_stack_service:
-  type: str
-  help: "Service name checked by keel-stack plan (keel.yml service.name)"
-  default: "[[ project_name ]]"
-  when: "[[ keel_stack_plan ]]"
-
-keel_stack_health_file:
-  type: str
-  help: "Generated health.yml path (keel.yml service.health_file)"
-  default: ops/health.yml
-  when: "[[ keel_stack_plan ]]"

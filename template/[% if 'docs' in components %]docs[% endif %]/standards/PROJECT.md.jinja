@@ -42,7 +42,6 @@ Declare modules and import boundaries under `architecture:` in `keel.yml`, then 
 - Correlation: inject `trace_id` into JSON structured logs and return `X-Trace-Id` on HTTP responses.
 - Cardinality rule: never put high-cardinality IDs (`user_id`, `tenant_id`, `request_id`, `trace_id`, `session_id`, `email`, `raw_url`) in Metrics labels — use Trace Attributes / Log Fields / Error Tags instead.
 - Frontend SourceMaps: upload `.map` files to Sentry/GlitchTip on release, then remove `.map` files before publishing public static assets.
-- Service SLO & alert-rule export: declare `service:` in `keel.yml` and run `keel sync` (`ops/keel-alert-rules.yml` for `keel-stack`).
 
 ## Project-specific checks
 
